@@ -1,3 +1,24 @@
+.app-header { background: #095051; color: white; box-shadow: 0 4px 12px #0002; }
+.app-frame { max-width: 1440px; margin: auto; padding: 18px 24px 6px; }
+.app-brand { color: white; font-size: 1.65rem; font-weight: 750; text-decoration: none; }
+.app-header .utility-navigation {
+    background: none; border: 0; border-top: 1px solid #ffffff30; border-radius: 0;
+    padding: .5rem 0 0; margin: .6rem 0 0; gap: .3rem 1rem;
+}
+.app-header .utility-navigation a { color: #edf5f4; font-weight: 650; margin-right: 0; }
+.app-header .utility-navigation button { background: transparent; color: #f5d6a5; }
+body > main { max-width: 1392px; margin: 24px auto; }
+.app-content { min-width: 0; }
+.record-header { margin-top: 1.25rem; color: #095051; overflow-wrap: anywhere; }
+.record-summary {
+    padding: .75rem 1rem; margin: .75rem 0; border: 1px solid #ccd8e3;
+    border-radius: 10px; background: #f8fafc; overflow-wrap: anywhere;
+}
+.record-summary dt { font-weight: 600; }
+.record-summary dd { margin: 0 0 .4rem; }
+.breadcrumbs, .inventory-tabs { padding: .6rem .8rem; }
+.inventory-tabs [aria-current="page"] { color: #095051; font-weight: 750; }
+.inventory-links a { color: #095051; }
 .circuit-search { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
 .circuit-search label { display: grid; gap: .25rem; margin: 0; }
 .circuit-search input { width: auto; }

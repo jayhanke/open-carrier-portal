@@ -394,6 +394,7 @@ def test_cli_private_http_pairing_and_agent_honor_environment(tmp_path, monkeypa
     monkeypatch.setenv("OCP_TOKEN_SIGNING_KEY", "s" * 48)
     monkeypatch.setenv("OCP_ISSUER_URL", "http://localhost:8000")
     monkeypatch.setenv("OCP_PORTAL_URL", "http://10.210.4.224:8080")
+    monkeypatch.setenv("OCP_ENABLE_LEGACY_HOSTED", "true")
     monkeypatch.setenv("OCP_TEST_MODE", "true")
     repo = Repository(metadata, "s" * 48)
     repo.initialize()

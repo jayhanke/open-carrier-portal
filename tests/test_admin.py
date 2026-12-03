@@ -38,6 +38,7 @@ def admin(tmp_path: Path, monkeypatch):
         issuer_url="http://localhost:8000",
         token_audience="test",
         token_signing_key="s" * 48,
+        legacy_hosted_enabled=True,
     )
     app = create_admin_app(settings, connection_file=tmp_path / "portal.json")
     app.state.admin_store.set_password("operator", "operator-password")
@@ -1202,7 +1203,7 @@ def test_identity_and_direct_sharing_without_portal(admin):
             )
             assert token_response.status_code == 200
             access_token = token_response.json()["access_token"]
-        assert credential not in client.get("/admin/partners").text
+        assert credential not in client.get("/admin/remote").text
         assert credential not in client.get("/admin/diagnostics").text
         assert (
             post(

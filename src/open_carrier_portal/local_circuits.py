@@ -13,6 +13,7 @@ from open_carrier_portal.errors import ResourceNotFoundError
 from open_carrier_portal.live_contract import (
     CircuitPage,
     CircuitQuery,
+    InventoryRef,
     LiveCircuit,
     LivePort,
     MonitoringStatus,
@@ -23,6 +24,10 @@ from open_carrier_portal.repository import Repository, SourceDatabaseProfile
 from open_carrier_portal.source_database import configured_profile_database
 
 CIRCUITS_PATH = "/admin/circuits"
+
+
+def local_namespace(profile: SourceDatabaseProfile) -> str:
+    return f"local-circuits:{profile.profile_id}:{source_fingerprint(profile)}"
 
 
 async def read_local_circuits(
@@ -36,7 +41,7 @@ async def read_local_circuits(
     ) as monitoring:
         reader = CircuitReader(
             repository, source, monitoring,
-            integration=f"local-circuits:{profile.profile_id}:{source_fingerprint(profile)}",
+            integration=local_namespace(profile),
             monitoring_required=False,
             allow_unresolved_path_items=True,
         )
@@ -81,7 +86,7 @@ def circuit_search(
     )
 
 
-def _data_issues(issues: list[str]) -> str:
+def data_issues(issues: list[str]) -> str:
     if not issues:
         return ""
     return (
@@ -94,7 +99,7 @@ def _data_issues(issues: list[str]) -> str:
 
 def circuit_list(page: CircuitPage, profile_id: str, query: CircuitQuery) -> str:
     base = circuits_url(profile_id, query)
-    body = _data_issues(page.issues)
+    body = data_issues(page.issues)
     if page.items:
         body += (
             '<div class="scroll"><table><thead><tr><th>Circuit</th>'
@@ -133,7 +138,7 @@ def _fields(fields: list[tuple[str, str]]) -> str:
     )
 
 
-def _port_status(status: MonitoringStatus) -> str:
+def port_status(status: MonitoringStatus) -> str:
     if status.state != "available":
         label = "Not linked" if status.state == "not_linked" else "Unavailable"
         return f'<p class="port-status">Observium: <strong>{label}</strong></p>'
@@ -160,16 +165,29 @@ def _port_status(status: MonitoringStatus) -> str:
     ]) + "</div>"
 
 
-def _port_fields(port: LivePort, *, label: str = "Port") -> str:
-    fields = [(label, port.port_name or "Unnamed port"), ("Device", port.device_name)]
+def _port_fields(port: LivePort, *, label: str = "Port", source: str | None = None) -> str:
+    fields = [
+        (label, InventoryRef(
+            resource="ports", id=port.port_id, name=port.port_name or "Unnamed port",
+        )),
+        ("Device", InventoryRef(resource="devices", id=port.device_id, name=port.device_name)),
+    ]
     if port.rack is not None:
-        fields.append(("Rack", port.rack.name))
+        fields.append(("Rack", port.rack))
     if port.location is not None:
-        fields.append(("Site", port.location.name))
-    return _fields(fields) + _port_status(port.port_status)
+        fields.append(("Site", port.location))
+    body = _fields([(label, record.name) for label, record in fields])
+    if source is not None:
+        body += '<p class="inventory-links">' + " &middot; ".join(
+            f'<a href="/admin/inventory?{escape(urlencode({
+                "source": source, "resource": record.resource, "record": record.id,
+            }))}">Open {escape(label.lower())}</a>'
+            for label, record in fields
+        ) + "</p>"
+    return body + port_status(port.port_status)
 
 
-def _layout(circuit: LiveCircuit) -> str:
+def _layout(circuit: LiveCircuit, source: str | None) -> str:
     start = '<div class="layout-panel"><h3>Circuit layout</h3>'
     if circuit.layout is None:
         return start + "<p>Ordered layout details are unavailable.</p></div>"
@@ -200,12 +218,14 @@ def _layout(circuit: LiveCircuit) -> str:
         if item.kind == "unresolved":
             body += "<p>Details unavailable. No connection or status is inferred.</p>"
         else:
-            body += "".join(_port_fields(port, label=roles[port.role]) for port in item.ports)
+            body += "".join(
+                _port_fields(port, label=roles[port.role], source=source) for port in item.ports
+            )
         body += "</div></li>"
     return body + "</ol></div>"
 
 
-def circuit_detail(circuit: LiveCircuit, return_url: str) -> str:
+def circuit_detail(circuit: LiveCircuit, return_url: str, *, source: str | None = None) -> str:
     state = "Unknown" if circuit.active is None else "Active" if circuit.active else "Inactive"
     body = (
         f'<p><a href="{escape(return_url)}">Back to circuit list</a></p>'
@@ -214,7 +234,7 @@ def circuit_detail(circuit: LiveCircuit, return_url: str) -> str:
         f'<p class="record-description">{escape(circuit.description or "")}</p></div>'
         f'<span class="circuit-state">{state}</span></header>'
         '<p><small>Inventory state is not a health check.</small></p>'
-        + _data_issues(circuit.issues)
+        + data_issues(circuit.issues)
         + '<div class="endpoint-grid" role="group" aria-label="Circuit endpoints">'
     )
     for endpoint in circuit.endpoints:
@@ -226,6 +246,6 @@ def circuit_detail(circuit: LiveCircuit, return_url: str) -> str:
         if isinstance(endpoint, UnavailableEndpoint):
             body += '<p class="layout-warning">Details unavailable from this source.</p>'
         else:
-            body += _port_fields(endpoint)
+            body += _port_fields(endpoint, source=source)
         body += "</article>"
-    return body + "</div>" + _layout(circuit) + "</div>"
+    return body + "</div>" + _layout(circuit, source) + "</div>"

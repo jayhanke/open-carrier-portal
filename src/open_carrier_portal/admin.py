@@ -50,7 +50,7 @@ from open_carrier_portal.interactions import (
     interaction_meta,
     logs_markup,
 )
-from open_carrier_portal.live_contract import CircuitPage, CircuitQuery
+from open_carrier_portal.live_contract import CircuitPage, CircuitQuery, InventoryQuery
 from open_carrier_portal.local_circuits import (
     circuit_detail,
     circuit_list,
@@ -58,8 +58,21 @@ from open_carrier_portal.local_circuits import (
     circuits_url,
     read_local_circuits,
 )
+from open_carrier_portal.local_inventory import (
+    inventory_content,
+    inventory_header,
+    inventory_status,
+    local_inventory,
+)
 from open_carrier_portal.models import ConnectorIdentity
 from open_carrier_portal.owner_access import approve_owner_source
+from open_carrier_portal.peer_browser import (
+    PEER_RESOURCES,
+    PeerQuery,
+    peer_content,
+    peer_picker,
+    read_peer,
+)
 from open_carrier_portal.portal_agent import (
     DEFAULT_CONNECTION_FILE,
     PortalConnection,
@@ -69,7 +82,6 @@ from open_carrier_portal.portal_agent import (
     resolve_portal_company,
     send_heartbeat,
     serve_live_request,
-    validate_portal_url,
 )
 from open_carrier_portal.repository import Repository, SourceDatabaseProfile
 from open_carrier_portal.security import ALLOWED_SCOPES, generate_client_secret, hash_client_secret
@@ -94,6 +106,8 @@ SECTIONS = (
     "home",
     "setup",
     "circuits",
+    "inventory",
+    "shared",
     "identity",
     "portal",
     "sources",
@@ -105,12 +119,19 @@ SECTIONS = (
 )
 SECTION_LABELS = {
     "circuits": "Our Circuits",
+    "inventory": "Inventory",
+    "shared": "Shared With Us",
     "portal": "Carrier Portal",
     "sources": "Connections",
     "remote": "Partner Connections",
 }
 SETUP_SECTIONS = ("identity", "sources", "mapping")
-PRIMARY_SECTIONS = ("home", "circuits", "remote", "setup", "logs", "account")
+PRIMARY_SECTIONS = ("home", "circuits", "inventory", "shared", "remote", "setup", "logs", "account")
+HOSTED_SECTIONS = {"portal", "partners"}
+HOSTED_ACTIONS = {
+    "pair", "heartbeat", "disconnect", "enable-owner-source", "stop-owner-source",
+    "link-portal-company", "approve-company-policy", "stop-company-policy",
+}
 
 
 def escape(value: object) -> str:
@@ -312,8 +333,10 @@ def create_admin_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        task = asyncio.create_task(agent_loop())
-        live_task = asyncio.create_task(live_loop())
+        tasks = (
+            (asyncio.create_task(agent_loop()), asyncio.create_task(live_loop()))
+            if settings.legacy_hosted_enabled else ()
+        )
         log_event(
             "app", "service.started", "Connector administration service started.", store=store
         )
@@ -321,12 +344,11 @@ def create_admin_app(
             yield
         finally:
             log_event("app", "service.stopping", "Connector service is stopping.", store=store)
-            task.cancel()
-            live_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
-            with suppress(asyncio.CancelledError):
-                await live_task
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with suppress(asyncio.CancelledError):
+                    await task
 
     app = FastAPI(title="Carrier Connector Administration", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[parsed.hostname])
@@ -376,9 +398,15 @@ def create_admin_app(
                     mapping_ready = False
                     mapping_status = "Required fields still need mapping in an enabled connection."
         return {
-            "identity": (identity_ready, "An enabled company identity is configured."),
+            "identity": (
+                identity_ready,
+                "An enabled company identity is configured." if identity_ready
+                else "Enter the name of the company that runs this instance.",
+            ),
             "sources": (
-                source_ready, "Enabled database connections are configured; test their connections."
+                source_ready,
+                "Enabled database connections are configured; test their connections."
+                if source_ready else "Add a read-only database connection.",
             ),
             "mapping": (mapping_ready, mapping_status),
         }
@@ -445,9 +473,9 @@ def create_admin_app(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {interaction_meta("connector")}
 {'<meta name="ocp-log-endpoint" content="/admin/interactions">' if signed_in else ''}
-{'<link rel="stylesheet" href="/admin/assets/circuits.css">' if title == "Our Circuits" else ''}
+<link rel="stylesheet" href="/admin/assets/circuits.css">
 <script src="/admin/assets/interactions.js" defer></script>
-<title>{escape(title)} | Connector administration</title><style>
+<title>{escape(title)} | Open Carrier Portal</title><style>
 body{{margin:0;background:#f1f5f9;color:#172b3a;font:16px system-ui,sans-serif}}
 main{{max-width:1100px;margin:2rem auto;padding:0 1rem}}
 nav,section{{background:white;border:1px solid #ccd8e3;border-radius:10px;
@@ -692,8 +720,10 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
 .setup-card{{padding-left:3.6rem}}.setup-card::before{{left:.7rem}}
 .setup-card .setup-secondary{{display:block;margin:.6rem 0 0}}
 .portal-step{{gap:.7rem}}main{{margin:1rem auto}}}}
-</style><main><h1>Open Carrier Portal</h1>
-{session_ui}{nav}<section><h2>{escape(title)}</h2>{content}</section></main></html>""",
+</style><header class="app-header"><div class="app-frame">
+<a class="app-brand" href="/admin/home">Open Carrier Portal</a>{nav}</div></header>
+<main>{session_ui}<section class="app-content"><h2>{escape(title)}</h2>{content}</section>
+</main></html>""",
             status_code=status,
             headers={
                 "Cache-Control": "no-store",
@@ -1141,6 +1171,14 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
             )
             cards = (
                 ("Our Circuits", "Browse your own live circuit inventory.", "/admin/circuits"),
+                ("Sites", "Follow a site's racks, devices, and ports.",
+                 "/admin/inventory?resource=locations"),
+                ("Devices", "Browse devices, their ports, and current status.",
+                 "/admin/inventory?resource=devices"),
+                ("Ports", "Check port status, optical levels, and related circuits.",
+                 "/admin/inventory?resource=ports"),
+                ("Shared With Us", "Browse only the data that partners have approved.",
+                 "/admin/shared"),
                 ("Partner Connections", "Connect to another carrier or share with one.",
                  "/admin/remote"),
                 ("Setup", "Manage your identity, database connections, and mappings.",
@@ -1204,7 +1242,7 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                     "Review your source settings before continuing."
                     if source
                     else "Enabled database connections are configured. Test their connections "
-                    "and mappings before sharing. A legacy API-default selection is separate "
+                    "and mappings before sharing. The partner API database selection is separate "
                     "and is not required for local browsing."
                     if connections_configured
                     else "Add your database and monitoring connections. You can manage "
@@ -1243,7 +1281,8 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                 '<details><summary>Legacy hosted integration</summary>'
                 '<p><a href="/admin/portal">Connect to Carrier Portal</a> &middot; '
                 '<a href="/admin/partners">Hosted company sharing</a></p></details>'
-                if connection_file.exists() or settings.portal_url else ""
+                if settings.legacy_hosted_enabled
+                and (connection_file.exists() or settings.portal_url) else ""
             )
             return (
                 setup_navigation()
@@ -2393,11 +2432,16 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
             ):
                 raise ValueError("active partner not found")
             if action == "share":
+                source_key = repository.direct_circuit_source_key(
+                    settings.source_database_profile or store.get("source").get("name"),
+                    legacy=settings.legacy_hosted_enabled,
+                )
                 resource = repository.share_circuit(
                     partner_id=partner,
                     source_circuit_id=text(data, "circuit"),
                     visibility=text(data, "visibility"),
                     created_by_id=username,
+                    source_key=source_key,
                 )
                 return (
                     f"<p>Shared resource ID: <code>{escape(resource)}</code>. "
@@ -2416,7 +2460,7 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
             store.save(
                 "remote:" + (text(data, "name", required=False) or "partner"),
                 {
-                    "url": validate_portal_url(text(data, "url")),
+                    "url": validate_connector_url(text(data, "url")),
                     "client": text(data, "client"),
                     "secret_env": env_name(text(data, "secret_env")),
                     "scope": scopes,
@@ -2753,7 +2797,9 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
         if section == "diagnostics":
             request.state.admin_activity = request.cookies["ocp_admin"]
             return RedirectResponse("/admin/logs", status_code=303)
-        if section not in SECTIONS:
+        if section not in SECTIONS or (
+            section in HOSTED_SECTIONS and not settings.legacy_hosted_enabled
+        ):
             return page(
                 "Not found",
                 "<p>Unknown page.</p>",
@@ -2763,6 +2809,124 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
             )
         request.state.admin_activity = request.cookies["ocp_admin"]
         request.scope["interaction_page"] = f"admin/{section}"
+        if section in {"inventory", "shared", "circuits"}:
+            def browse_page(content: str, *, status: int = 200):
+                return page(
+                    SECTION_LABELS[section], content, session["csrf"],
+                    status=status, username=session["username"],
+                )
+
+        if section == "inventory":
+            params = request.query_params
+            try:
+                browse = InventoryQuery.model_validate({
+                    "resource": params.get("resource", "locations"),
+                    "record_id": params.get("record"),
+                    "parent_resource": params.get("parent_resource"),
+                    "parent_id": params.get("parent_id"),
+                    "query": params.get("q", ""),
+                    "offset": int(params.get("offset", "0")),
+                    "limit": int(params.get("limit", "50")),
+                })
+            except ValueError:
+                log_event("admin", "inventory.invalid_query", "Invalid inventory filters.")
+                return browse_page('<p role="alert">Invalid inventory filters.</p>', status=400)
+            profiles = repository.enabled_source_database_profiles()
+            source_id = params.get("source", profiles[0].profile_id if profiles else "")
+            profile = next((item for item in profiles if item.profile_id == source_id), None)
+            if not profiles and not params.get("source"):
+                return browse_page('<p>Add an enabled database under '
+                                   '<a href="/admin/sources">Connections</a>.</p>')
+            if profile is None:
+                return browse_page('<p role="alert">Selected database unavailable.</p>', status=404)
+            header = inventory_header(profiles, profile, browse)
+            try:
+                async with asyncio.timeout(20):
+                    view = await local_inventory(repository, settings, profile, browse)
+                content = inventory_content(profile, browse, view, None, False)
+                if view.selected and view.selected.resource in {"devices", "ports"}:
+                    try:
+                        effective = configured_settings(settings, store)
+                        async with asyncio.timeout(15):
+                            observed = await inventory_status(
+                                repository, effective, profile, view.selected,
+                            )
+                        content = inventory_content(
+                            profile, browse, view, observed, observed is None,
+                        )
+                    except (
+                        ConnectorError, SourceDatabaseError, OSError, TimeoutError, ValueError,
+                    ) as exc:
+                        log_failure("observium", "inventory.status_unavailable", exc)
+                        content = inventory_content(profile, browse, view, None, True)
+                if repository.get_source_database_profile_by_id(profile.profile_id) != profile:
+                    raise ResourceNotFoundError()
+            except ResourceNotFoundError:
+                return browse_page(header + '<p role="alert">Record unavailable.</p>', status=404)
+            except (SourceDatabaseError, ConnectorError, OSError, TimeoutError, ValueError) as exc:
+                log_failure("database", "inventory.read_failed", exc)
+                return browse_page(
+                    header + '<p role="alert">Could not read inventory. Check the source, '
+                    'its mappings, and Logs.</p>', status=503,
+                )
+            store.audit(session["username"], "local.inventory.browse")
+            return browse_page(header + content)
+
+        if section == "shared":
+            params = request.query_params
+            names = store.names("remote:")
+            if not names:
+                return browse_page(
+                    '<p>No partners are connected. Add one under '
+                    '<a href="/admin/remote#outgoing">Partner Connections</a>.</p>'
+                )
+            name = params.get("peer", names[0])
+            if name not in names:
+                return browse_page('<p role="alert">Partner connection not found.</p>', status=404)
+            remote = store.get("remote:" + name)
+            default_resource = next((
+                resource for resource, (_, scope, _) in PEER_RESOURCES.items()
+                if scope in remote.get("scope", "").split()
+            ), "circuits")
+            try:
+                peer_query = PeerQuery.model_validate({
+                    "resource": params.get("resource", default_resource),
+                    "record": params.get("record"), "cursor": params.get("cursor"),
+                })
+            except ValidationError:
+                log_event("admin", "peer.invalid_query", "Invalid shared inventory filters.")
+                return browse_page(
+                    '<p role="alert">Invalid shared inventory filters.</p>', status=400,
+                )
+
+            def get_shared() -> str:
+                with http_client(remote.get("ca", "")) as client:
+                    return peer_content(read_peer(client, remote, peer_query), name, peer_query)
+
+            header = peer_picker(names, name, peer_query, remote.get("scope", ""))
+            try:
+                content = await run_in_threadpool(get_shared)
+            except ConnectorError as exc:
+                log_failure("partner", "peer.read_failed", exc)
+                denied = exc.status_code in {401, 403, 404}
+                explanation = (
+                    "This resource is not shared with your instance, or this partner has not "
+                    "enabled this view. Check the connection and permissions."
+                    if denied else "The partner did not return usable data. Check Logs."
+                )
+                return browse_page(
+                    header + f'<p role="alert">{explanation}</p>',
+                    status=404 if exc.status_code == 404 else 403 if denied else 502,
+                )
+            except (ValueError, httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+                log_failure("partner", "peer.read_failed", exc)
+                return browse_page(
+                    header + '<p role="alert">Could not reach or read this partner. '
+                    'Check the address, service credential, TLS trust, and Logs.</p>', status=503,
+                )
+            store.audit(session["username"], "peer.inventory.browse")
+            return browse_page(header + content)
+
         if section == "circuits":
             def circuits_page(content: str, *, status: int = 200):
                 return page(
@@ -2835,7 +2999,7 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                         + circuit_search(profiles, profile.profile_id, query)
                         + circuit_list(result, profile.profile_id, query)
                     )
-                return circuits_page(circuit_detail(result, list_url))
+                return circuits_page(circuit_detail(result, list_url, source=profile.profile_id))
             return circuits_page(
                 circuit_search(profiles, profile.profile_id, query)
                 + '<p role="alert">Could not read circuit data. Check the source connection, '
@@ -2934,6 +3098,8 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
 
     @app.post("/admin/{action}")
     async def admin_action(action: str, request: Request):
+        if action in HOSTED_ACTIONS and not settings.legacy_hosted_enabled:
+            return Response("Hosted integration is disabled.", status_code=404)
         origin = request.headers.get("origin")
         if origin and origin != base_url:
             log_event(

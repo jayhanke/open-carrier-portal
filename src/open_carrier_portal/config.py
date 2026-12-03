@@ -101,12 +101,13 @@ class Settings:
     allow_insecure_http: bool = False
     portal_url: str | None = None
     portal_ca_bundle: str | None = None
+    legacy_hosted_enabled: bool = False
 
     def __post_init__(self) -> None:
         if len(self.token_signing_key.encode("utf-8")) < 32:
             raise ConfigurationError("OCP_TOKEN_SIGNING_KEY must contain at least 32 bytes")
         validate_connector_url(self.issuer_url, allow_insecure_http=self.allow_insecure_http)
-        if self.portal_url:
+        if self.legacy_hosted_enabled and self.portal_url:
             try:
                 validate_portal_url(self.portal_url, allow_insecure_http=self.allow_insecure_http)
             except ValueError as exc:
@@ -149,4 +150,5 @@ class Settings:
             allow_insecure_http=_env_bool("OCP_TEST_MODE", False),
             portal_url=os.getenv("OCP_PORTAL_URL", "").strip().rstrip("/") or None,
             portal_ca_bundle=os.getenv("OCP_PORTAL_CA_BUNDLE", "").strip() or None,
+            legacy_hosted_enabled=_env_bool("OCP_ENABLE_LEGACY_HOSTED", False),
         )

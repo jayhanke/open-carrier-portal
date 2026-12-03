@@ -270,15 +270,7 @@ class OwnerSourcesRequest(WireModel):
     expires_at: float
 
 
-class OwnerExploreRequest(WireModel):
-    audience: Literal["owner_explore"]
-    operation: Literal["inventory.browse"] = "inventory.browse"
-    request_id: UUID
-    connector_id: UUID
-    owner_organization_id: UUID
-    expires_at: float
-    source_profile_id: UUID
-    grant_id: UUID
+class InventoryQuery(WireModel):
     resource: InventoryResource
     record_id: str | None = Field(default=None, pattern=INVENTORY_ID)
     parent_resource: InventoryResource | None = None
@@ -294,6 +286,17 @@ class OwnerExploreRequest(WireModel):
         if self.record_id is not None and self.parent_id is not None:
             raise ValueError("select a record or a parent context, not both")
         return self
+
+
+class OwnerExploreRequest(InventoryQuery):
+    audience: Literal["owner_explore"]
+    operation: Literal["inventory.browse"] = "inventory.browse"
+    request_id: UUID
+    connector_id: UUID
+    owner_organization_id: UUID
+    expires_at: float
+    source_profile_id: UUID
+    grant_id: UUID
 
 
 LiveJob = Annotated[

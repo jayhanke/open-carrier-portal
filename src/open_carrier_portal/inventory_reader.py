@@ -16,6 +16,7 @@ from open_carrier_portal.errors import (
 from open_carrier_portal.live_contract import (
     InventoryAttribute,
     InventoryNode,
+    InventoryQuery,
     InventoryRef,
     InventoryRelation,
     InventoryResource,
@@ -24,7 +25,7 @@ from open_carrier_portal.live_contract import (
     OwnerExploreRequest,
 )
 from open_carrier_portal.portal_agent import PortalConnection
-from open_carrier_portal.repository import Repository
+from open_carrier_portal.repository import Repository, SourceDatabaseProfile
 from open_carrier_portal.source_database import configured_profile_database
 
 KINDS = {
@@ -82,6 +83,20 @@ def read_inventory(
 
     profile = require()
     namespace = f"portal-owner:{profile.profile_id}:{source_fingerprint(profile)}:{job.grant_id}"
+    view = read_inventory_view(repository, profile, job, metadata_path, namespace=namespace)
+    if require() != profile:
+        raise ConfigurationError("source changed during the inventory read")
+    return LiveResult(request_id=job.request_id, inventory=view)
+
+
+def read_inventory_view(
+    repository: Repository,
+    profile: SourceDatabaseProfile,
+    job: InventoryQuery,
+    metadata_path: Path,
+    *,
+    namespace: str,
+) -> InventoryView:
     source = configured_profile_database(
         replace(profile, timeout_seconds=min(profile.timeout_seconds, 10)),
         metadata_path,
@@ -92,7 +107,7 @@ def read_inventory(
         record_data_issue(issues, message, event="inventory.data_unavailable")
 
     def row_for(resource: InventoryResource, identifier: str) -> dict[str, Any]:
-        rows = source.fetch_matching(resource, {"source_id": identifier}, limit=1)
+        rows = source.fetch_matching(resource, {"source_id": identifier}, limit=2)
         if len(rows) > 1:
             raise UpstreamResponseError("inventory identifier resolves to multiple rows")
         if not rows:
@@ -298,18 +313,13 @@ def read_inventory(
     for item in (selected, parent):
         if item is not None:
             row_for(item.resource, decode(item.resource, item.id))
-    if require() != profile:
-        raise ConfigurationError("source changed during the inventory read")
-    return LiveResult(
-        request_id=job.request_id,
-        inventory=InventoryView(
-            resource=job.resource,
-            selected=selected,
-            listing_resource=listing,
-            items=items,
-            parent=parent,
-            next_offset=job.offset + job.limit if len(rows) > job.limit else None,
-            relations=relations,
-            issues=issues,
-        ),
+    return InventoryView(
+        resource=job.resource,
+        selected=selected,
+        listing_resource=listing,
+        items=items,
+        parent=parent,
+        next_offset=job.offset + job.limit if len(rows) > job.limit else None,
+        relations=relations,
+        issues=issues,
     )

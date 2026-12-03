@@ -172,6 +172,7 @@ class Repository:
                     shared_at TEXT NOT NULL,
                     revoked_at TEXT,
                     created_by_id TEXT,
+                    source_key TEXT,
                     UNIQUE(partner_id, circuit_source_id)
                 );
                 CREATE INDEX IF NOT EXISTS circuit_shares_partner_status
@@ -198,6 +199,10 @@ class Repository:
                 """
             )
             self._migrate_source_database_profiles(connection)
+            if "source_key" not in {
+                row["name"] for row in connection.execute("PRAGMA table_info(circuit_shares)")
+            }:
+                connection.execute("ALTER TABLE circuit_shares ADD COLUMN source_key TEXT")
             if "layout_enabled" not in {
                 row["name"] for row in connection.execute("PRAGMA table_info(portal_owner_sources)")
             }:
@@ -944,6 +949,14 @@ class Repository:
             )
         return grant_id
 
+    def direct_circuit_source_key(self, name: str | None, *, legacy: bool = False) -> str | None:
+        profile = self.get_source_database_profile(name) if name else None
+        if profile is not None and profile.enabled:
+            return source_fingerprint(profile)
+        if legacy:
+            return None
+        raise ValueError("Select an enabled database for the partner circuit API first.")
+
     def share_circuit(
         self,
         *,
@@ -951,6 +964,7 @@ class Repository:
         source_circuit_id: str,
         visibility: str,
         created_by_id: str | None = None,
+        source_key: str | None = None,
     ) -> str:
         if visibility not in _CIRCUIT_VISIBILITIES:
             raise ValueError("unsupported circuit share visibility")
@@ -970,8 +984,8 @@ class Repository:
                     """
                     INSERT INTO circuit_shares
                         (share_id, circuit_source_id, partner_id, visibility, status,
-                         shared_at, revoked_at, created_by_id)
-                    VALUES (?, ?, ?, ?, 'active', ?, NULL, ?)
+                         shared_at, revoked_at, created_by_id, source_key)
+                    VALUES (?, ?, ?, ?, 'active', ?, NULL, ?, ?)
                     """,
                     (
                         str(uuid.uuid4()),
@@ -980,6 +994,7 @@ class Repository:
                         visibility,
                         now,
                         created_by_id,
+                        source_key,
                     ),
                 )
             else:
@@ -987,10 +1002,10 @@ class Repository:
                     """
                     UPDATE circuit_shares
                     SET visibility = ?, status = 'active', shared_at = ?,
-                        revoked_at = NULL, created_by_id = ?
+                        revoked_at = NULL, created_by_id = ?, source_key = ?
                     WHERE share_id = ?
                     """,
-                    (visibility, now, created_by_id, str(existing["share_id"])),
+                    (visibility, now, created_by_id, source_key, str(existing["share_id"])),
                 )
         return self.ocp_resource_id("nettool", "circuit", source_circuit_id)
 
@@ -1006,11 +1021,37 @@ class Repository:
             )
         return cursor.rowcount == 1
 
+    def list_shared_circuit_ids(
+        self, partner_id: str, allowed_ids: set[str] | None, *,
+        limit: int, offset: int, source_key: str | None,
+    ) -> list[tuple[str, str]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT s.circuit_source_id, ids.ocp_id
+                FROM circuit_shares AS s
+                JOIN resource_ids AS ids ON ids.source_id = s.circuit_source_id
+                  AND ids.integration = 'nettool' AND ids.resource_type = 'circuit'
+                WHERE s.partner_id = ? AND s.status = 'active' AND s.revoked_at IS NULL
+                  AND s.source_key IS ?
+                  AND (? IS NULL OR ids.ocp_id IN (SELECT value FROM json_each(?)))
+                ORDER BY ids.ocp_id LIMIT ? OFFSET ?
+                """,
+                (
+                    partner_id, source_key, None if allowed_ids is None else 1,
+                    json.dumps(sorted(allowed_ids)) if allowed_ids is not None else "[]",
+                    limit, offset,
+                ),
+            ).fetchall()
+        return [(str(row["circuit_source_id"]), str(row["ocp_id"])) for row in rows]
+
     def circuit_share_visibility(
         self,
         *,
         partner_id: str,
         source_circuit_id: str,
+        source_key: str | None = None,
+        require_source_key: bool = False,
     ) -> str | None:
         now = datetime.now(UTC).isoformat()
         with self._connection() as connection:
@@ -1022,13 +1063,14 @@ class Repository:
                 JOIN relationships r ON r.partner_id = s.partner_id
                 WHERE s.partner_id = ? AND s.circuit_source_id = ?
                     AND s.status = 'active' AND s.revoked_at IS NULL
+                    AND (? = 0 OR s.source_key IS ?)
                     AND p.state = 'active'
                     AND r.state = 'active'
                     AND (r.expires_at IS NULL OR r.expires_at > ?)
                 ORDER BY s.shared_at DESC
                 LIMIT 1
                 """,
-                (partner_id, source_circuit_id, now),
+                (partner_id, source_circuit_id, require_source_key, source_key, now),
             ).fetchone()
         return None if row is None else str(row["visibility"])
 

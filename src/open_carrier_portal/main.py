@@ -11,6 +11,7 @@ from typing import Annotated
 
 import httpx
 from fastapi import Depends, FastAPI, Form, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -20,6 +21,7 @@ from open_carrier_portal.adapters.base import MonitoringAdapter
 from open_carrier_portal.adapters.observium import ObserviumAdapter
 from open_carrier_portal.auth import AuthenticationService, Principal
 from open_carrier_portal.circuits import CircuitReader
+from open_carrier_portal.company_policies import source_fingerprint
 from open_carrier_portal.config import Settings
 from open_carrier_portal.diagnostics import (
     configure_logging,
@@ -34,8 +36,10 @@ from open_carrier_portal.errors import (
     ConnectorError,
     IntegrationUnavailableError,
     ResourceNotFoundError,
+    SourceDatabaseError,
     UpstreamResponseError,
 )
+from open_carrier_portal.live_contract import CircuitSummary
 from open_carrier_portal.models import (
     Alarm,
     CapabilitySet,
@@ -79,6 +83,7 @@ def create_app(
     admin_store.initialize()
     environment_settings = settings
     configuration_error = ""
+    active_share_source: str | None = None
     phase = "integration_settings"
     try:
         with log_context(admin_store):
@@ -102,6 +107,7 @@ def create_app(
                 environment=os.environ,
                 metadata_path=settings.database_path,
             )
+            active_share_source = source_fingerprint(profile)
         if adapter is None and settings.observium_enabled:
             phase = "observium_configuration"
             adapter = ObserviumAdapter(
@@ -262,6 +268,20 @@ def create_app(
             )
             raise IntegrationUnavailableError("NetTool source database is not configured")
         return source_database
+
+    def share_source_key() -> str | None:
+        if active_share_source is None:
+            return None
+        name = environment_settings.source_database_profile or admin_store.get("source").get("name")
+        current = repository.get_source_database_profile(name) if name else None
+        try:
+            if current is not None and current.enabled and (
+                source_fingerprint(current) == active_share_source
+            ):
+                return active_share_source
+        except ValueError as exc:
+            log_failure("database", "peer.invalid_source_mapping", exc)
+        raise IntegrationUnavailableError("The partner API source changed; restart the service")
 
     def authorize(
         request: Request,
@@ -559,16 +579,28 @@ def create_app(
         )
         if source_circuit_id is None:
             hide_unavailable_circuit()
-        visibility = repository.circuit_share_visibility(
-            partner_id=principal.partner_id,
-            source_circuit_id=source_circuit_id,
-        )
+        assert source_circuit_id is not None
+        source_key = share_source_key()
+
+        def share_visibility() -> str | None:
+            visibility = repository.circuit_share_visibility(
+                partner_id=principal.partner_id, source_circuit_id=source_circuit_id,
+                source_key=source_key, require_source_key=True,
+            )
+            if visibility is None and source_key is not None and settings.legacy_hosted_enabled:
+                return repository.circuit_share_visibility(
+                    partner_id=principal.partner_id, source_circuit_id=source_circuit_id,
+                    require_source_key=True,
+                )
+            return visibility
+
+        visibility = share_visibility()
         permitted = {"endpoints", "sfn_path", "full_shared_path"}
         if not path_only:
             permitted |= {"summary", "metrics"}
         if visibility not in permitted:
             hide_unavailable_circuit()
-        assert source_circuit_id is not None and visibility is not None
+        assert visibility is not None
         reader = CircuitReader(repository, source, adapter)
         try:
             reader.require_view(visibility)
@@ -608,8 +640,75 @@ def create_app(
             raise UpstreamResponseError(
                 "Source circuit data does not match the OCP contract"
             ) from exc
+        allowed_circuit_ids = authorize(request, principal, scope)
+        if allowed_circuit_ids is not None and circuit_id not in allowed_circuit_ids:
+            hide_unavailable_circuit()
+        share_source_key()
+        if share_visibility() != visibility:
+            hide_unavailable_circuit()
         audit_success(request, principal, scope, circuit_id)
         return result
+
+    @app.get("/v1/circuits", response_model=Page[CircuitSummary])
+    async def list_circuits(
+        request: Request,
+        principal: Annotated[Principal, Depends(current_principal)],
+        page_size: Annotated[int, Query(ge=1)] = min(50, settings.max_page_size),
+        cursor: Annotated[str | None, Query(max_length=1024)] = None,
+    ) -> Page[CircuitSummary]:
+        scope = "circuits:read"
+        allowed = authorize(request, principal, scope)
+        source_key = share_source_key()
+        size = min(page_size, settings.max_page_size, 100)
+        route = f"shared-circuits:{size}"
+        page = (
+            cursor_codec.decode(cursor, partner_id=principal.partner_id, route=route)
+            if cursor else 1
+        )
+        shares = repository.list_shared_circuit_ids(
+            principal.partner_id, allowed, limit=size + 1, offset=(page - 1) * size,
+            source_key=source_key,
+        )
+        items = []
+        if shares:
+            source = require_source_database()
+            reader = CircuitReader(repository, source, None)
+            reader.require_view("summary")
+            try:
+                rows = await run_in_threadpool(
+                    source.fetch_by_ids, "circuits", [source_id for source_id, _ in shares[:size]],
+                )
+                indexed = {str(row["source_id"]): row for row in rows}
+                if len(indexed) != len(rows):
+                    raise UpstreamResponseError("A source circuit ID resolves to multiple records")
+                allowed = authorize(request, principal, scope)
+                share_source_key()
+                for source_id, public_id in shares[:size]:
+                    row = indexed.get(source_id)
+                    if row is None or (allowed is not None and public_id not in allowed):
+                        continue
+                    if not repository.circuit_share_visibility(
+                        partner_id=principal.partner_id, source_circuit_id=source_id,
+                        source_key=source_key, require_source_key=True,
+                    ):
+                        continue
+                    items.append(CircuitSummary(
+                        id=public_id,
+                        name=None if row["name"] is None else str(row["name"])[:512],
+                        description=(
+                            None if row.get("description") is None
+                            else str(row["description"])[:1000]
+                        ),
+                    ))
+            except (SourceDatabaseError, ConfigurationError, ValidationError) as exc:
+                log_failure("database", "peer.circuit_catalog_failed", exc)
+                raise IntegrationUnavailableError("Shared circuits could not be read") from exc
+        next_cursor = (
+            cursor_codec.encode(partner_id=principal.partner_id, route=route, page=page + 1)
+            if len(shares) > size else None
+        )
+        audit_success(request, principal, scope)
+        return Page(items=items, next_cursor=next_cursor)
 
     @app.get("/v1/circuits/{circuit_id}", response_model=CircuitDetails)
     async def get_circuit(

@@ -93,7 +93,7 @@ def test_configuration_checks_change_without_connecting_to_source(admin, tmp_pat
         assert "Setup to-do" not in browser.get("/admin/home").text
         assert not database.exists()
         dashboard = browser.get("/admin/setup").text.split("<h2>Setup</h2>", 1)[1]
-        assert "legacy API-default selection is separate" in dashboard
+        assert "partner API database selection is separate" in dashboard
         assert "After source setup" not in dashboard
         store.save("observium", {"url": "https://monitoring.example"})
         _, setup = navigation(browser)

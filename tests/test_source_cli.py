@@ -228,6 +228,12 @@ def test_share_and_revoke_circuit_cli_commands(
     repository = Repository(metadata_database, "k" * 32)
     repository.initialize()
     partner_id = repository.create_partner("Circuit partner")
+    repository.put_source_database_profile(
+        name="nettool", driver="sqlite", database_name=str(tmp_path / "source.db"),
+        host=None, port=None, username=None, password_env_var=None, tls_ca_path=None,
+        timeout_seconds=10, mapping_json='{"resources": {}}',
+    )
+    monkeypatch.setenv("OCP_SOURCE_DB_PROFILE", "nettool")
 
     monkeypatch.setattr(
         sys,

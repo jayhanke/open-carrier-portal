@@ -57,6 +57,7 @@ def test_http_opt_in_from_environment(monkeypatch):
 
 def test_portal_configuration_from_environment(monkeypatch):
     monkeypatch.setenv("OCP_TOKEN_SIGNING_KEY", "s" * 48)
+    monkeypatch.setenv("OCP_ENABLE_LEGACY_HOSTED", "true")
     monkeypatch.setenv("OCP_PORTAL_URL", "https://portal.example/")
     monkeypatch.setenv("OCP_PORTAL_CA_BUNDLE", "trusted-portal-ca.pem")
     settings = Settings.from_env()

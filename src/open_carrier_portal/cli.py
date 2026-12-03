@@ -202,6 +202,8 @@ def _main(context: LogContext) -> None:
         return
 
     if args.command in {"pair-portal", "run-portal-agent"}:
+        if not settings.legacy_hosted_enabled:
+            parser.error("hosted integration is disabled; use Partner Connections instead")
         from open_carrier_portal.admin import configured_settings
 
         assert context.store is not None
@@ -307,10 +309,19 @@ def _main(context: LogContext) -> None:
         return
 
     if args.command == "share-circuit":
+        assert context.store is not None
+        try:
+            source_key = repository.direct_circuit_source_key(
+                settings.source_database_profile or context.store.get("source").get("name"),
+                legacy=settings.legacy_hosted_enabled,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
         public_circuit_id = repository.share_circuit(
             partner_id=args.partner_id,
             source_circuit_id=args.circuit_source_id,
             visibility=args.visibility,
+            source_key=source_key,
         )
         print(
             json.dumps(

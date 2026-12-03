@@ -1,5 +1,20 @@
 # open-carrier-portal
-Open carrier portal with API
+
+Open Carrier Portal is a **single self-hosted application per carrier**. Sign in
+to your own instance to browse your network and connect directly to trusted
+partner instances. No central account, hosted website, or pairing service is required.
+
+| Page | What it does |
+| --- | --- |
+| **Home** (`/admin/home`) | Quick circuit search, shortcuts, and configuration to-dos. |
+| **Our Circuits** (`/admin/circuits`) | Search a local database, view A/Z endpoints and ordered circuit layouts, and open the associated device or port. |
+| **Inventory** (`/admin/inventory`) | Browse sites, racks, devices, and ports; follow related circuits and see current Observium readings where configured. Billing companies are source records, not accounts on the app. |
+| **Shared With Us** (`/admin/shared`) | Browse approved circuits, monitored devices, and ports on each configured peer over its live API. |
+| **Partner Connections** (`/admin/remote`) | Set up outbound peer connections and manage which resources a partner may receive. |
+| **Setup** (`/admin/setup`) | Change this installation's company identity, configure source connections and mappings, and run readiness checks. |
+
+Keep `/admin` and its assets on your private staff network. Partners use the
+public HTTPS OAuth and resource API routes, not the staff interface or your databases.
 
 The purpose of Open Carrier Portal [OCP] is to facilite the sharing of information between Internet Service Providers, Internet Exchanges, Data Centers and Transport Providers.
 
@@ -65,6 +80,7 @@ Implemented partner routes:
 - `GET /v1/interfaces` and `GET /v1/interfaces/{interface_id}`
 - `GET /v1/alarms`
 - `GET /v1/metrics`
+- `GET /v1/circuits` (paged catalog of explicitly shared circuits within the caller's grant)
 - `GET /v1/circuits/{circuit_id}`
 - `GET /v1/circuits/{circuit_id}/path`
 - `GET /health/live` and `GET /health/ready`
@@ -90,9 +106,8 @@ No hosted account, pairing, or approval to export the database is required.
 
 The page uses the existing local administrator session. Keep `/admin` and its assets
 on the private staff network; do not expose them at a public partner API ingress.
-The existing hosted workflows remain available for current deployments. Direct
-partner browsing will be a separate **Shared With Us** view; this page only reads
-local sources.
+This page only reads local sources. Use **Shared With Us** to browse the data
+that a partner instance exposes under your peer credential.
 
 The connector keeps identity, partners, relationships, OAuth clients, grants, circuit
 shares, opaque resource-ID mappings, source configuration and audit records locally.
@@ -575,8 +590,11 @@ Open **http://127.0.0.1:8000/admin**. After sign-in, Home shows quick circuit se
 and setup to-dos for any missing company identity, source connections, or mappings.
 Review and run readiness checks under **Setup** (`/admin/setup`). Existing `ocp init`
 identities and source profiles are reused. Changing the company name preserves
-organization and connector IDs. Existing hosted integrations are available in a legacy
-section of Setup when configured; hosted pairing is not a self-hosted setup step.
+organization and connector IDs. Hosted pairing, heartbeat and remote job workers
+are disabled by default even if an old pairing file still exists. For short-term
+migration only, existing deployments can set `OCP_ENABLE_LEGACY_HOSTED=true`
+to restore the old screens, workers, and commands. Existing permissions for hosted
+sharing do not automatically become direct peer grants.
 
 Open **Partner Connections** (`/admin/remote`) to configure either direction. On the
 instance sharing data, provision a credential for the receiving company and explicitly
@@ -584,7 +602,15 @@ grant and share the circuits it should see. Send the public HTTPS partner API ad
 client ID, one-time-displayed client secret and allowed scope privately. On the receiving
 instance, put the secret in the service environment, then enter its variable name and
 the other connection details and test the connection. For mutual sharing, repeat in
-the other direction. This workflow does not use a hosted account or an invitation link.
+the other direction. Open **Shared With Us** on the receiving instance to browse the
+approved data. To share circuits, the owner explicitly selects the database used by
+the partner API (under Connections or via `OCP_SOURCE_DB_PROFILE`), restarts the
+service after changing that selection, and creates a share for each circuit.
+Reapprove older direct circuit shares after upgrading, or after changing the
+API database or mappings. New shares are bound to the source they were approved for.
+Monitored devices and ports use their own scopes and resource grants. A circuit share
+alone does not grant independent access to its devices or ports. This workflow does
+not use a hosted account or an invitation link.
 
 For a connector on another server, use an SSH tunnel from your workstation:
 
@@ -600,8 +626,9 @@ API routes to partners. With a different port, supply matching
 `--port` and `--base-url` values.
 
 Use one `ocp-connector` systemd service running `ocp serve`; no `ocp-admin` service is
-needed. The connector starts the portal heartbeat task and stops it on shutdown.
-Do not run multiple workers or a separate portal agent for the same pairing file.
+needed. Default deployments do not start a hosted portal agent. When using the
+temporary legacy opt-in, do not run multiple workers or a separate agent against
+the same pairing file.
 The legacy `ocp serve-admin` command now starts the same combined application,
 also on port 8000 by default.
 
