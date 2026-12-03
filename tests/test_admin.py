@@ -288,7 +288,7 @@ def test_company_id_link_picker_approval_and_billing_scope(admin, company_link):
         assert 'type="radio" name="company" value="77"' not in page.text
         assert f'name="portal_company_id" value="{recipient}"' in page.text
         assert 'name="expected_revision" value="0"' in page.text
-        assert "Advanced: direct connector access" in page.text
+        assert 'href="/admin/remote"' in page.text
         data = {
             "profile": "customer-db",
             "portal_company_id": recipient,
@@ -636,7 +636,7 @@ def test_partners_displays_companies_from_selected_saved_mapping(admin, company_
         assert "2 mapped companies." in content
         assert 'value="customer-db" selected' in content
         assert "Could not load mapped companies" not in content
-        assert 'action="/admin/partner"' in content
+        assert 'href="/admin/remote"' in content
         assert app.state.repository.administration_snapshot()["partners"] == []
         events = app.state.admin_store.recent_events("database")
         event = next(event for event in events if event["event"] == "companies.loaded")
@@ -655,7 +655,7 @@ def test_broken_optional_portal_pairing_does_not_hide_company_directory(admin, c
         assert response.status_code == 200
         assert "Cannot load sharing approvals" in response.text
         assert "Second company" in response.text and "<td>42</td>" in response.text
-        assert 'action="/admin/partner"' in response.text
+        assert 'href="/admin/remote"' in response.text
         assert 'action="/admin/approve-company-policy"' not in response.text
         assert any(
             event["event"] == "policies.load_failed.invalid_configuration"
@@ -731,7 +731,7 @@ def test_partners_company_errors_are_visible_and_logged(admin, company_source, f
         assert "Could not load mapped companies" in response.text
         assert "Diagnostic reference:" in response.text
         assert 'href="/admin/logs"' in response.text
-        assert 'action="/admin/partner"' in response.text
+        assert 'href="/admin/remote"' in response.text
         events = app.state.admin_store.recent_events("database")
         event = next(
             event for event in events if event["event"].startswith("companies.load_failed.")
@@ -948,14 +948,13 @@ def test_setup_dashboard_status_and_actions(admin, tmp_path, source_state, expec
         login(client)
         initial = client.get("/admin/setup").text.split("<h2>Setup</h2>", 1)[1]
         assert "Get started" in initial
-        assert initial.count('<li class="setup-card') == 6
+        assert initial.count('<li class="setup-card') == 5
         assert "setup-hero" not in initial
         assert "<aside" not in initial
         assert "Get connected. Stay in control." not in initial
         assert "Set up your connections" in initial
-        assert initial.index("Carrier Portal (optional)") < initial.index("Verify your setup")
-        assert initial.index("Verify your setup") < initial.index("Choose what to share")
-        assert initial.index("/admin/partners") > initial.index('action="/admin/readiness"')
+        assert initial.index("Partner Connections (optional)") < initial.index("Verify your setup")
+        assert "/admin/portal" not in initial and "/admin/partners" not in initial
         assert post(client, "identity", name="Carrier <script>").status_code == 200
         if source_state in {"selected", "disabled"}:
             assert (
@@ -981,14 +980,12 @@ def test_setup_dashboard_status_and_actions(admin, tmp_path, source_state, expec
         assert 'action="/admin/readiness"' in content
         assert "saved source profile is not a health check" in content
         assert "Review field mapping" in content
-        assert content.index("/admin/mapping") < content.index("/admin/portal")
-        assert 'href="/admin/partners"' in content
-        assert "Connect to Carrier Portal" in content
-        assert "Not required for direct partner sharing" in content
+        assert "/admin/portal" not in content and "/admin/partners" not in content
+        assert "No hosted portal account is required" in content
         assert 'href="/admin/sources"' in content
         assert 'href="/admin/remote"' in content
         assert "NetTool" not in content
-        assert content.index("/admin/portal") < content.index('action="/admin/readiness"')
+        assert content.index("/admin/remote") < content.index('action="/admin/readiness"')
         assert ">Ready<" not in content
 
 
@@ -1096,14 +1093,15 @@ def test_database_form_failure_does_not_save_password_or_profile(admin):
         assert not credential_path(settings.database_path, "unused").parent.exists()
 
 
-def test_setup_dashboard_does_not_treat_stale_portal_status_as_connected(admin):
+def test_stale_hosted_heartbeat_does_not_enable_legacy_setup_links(admin):
     app, _, _ = admin
     app.state.admin_store.save("heartbeat", {"seen": str(time.time())})
     with TestClient(app, base_url=BASE) as client:
         login(client)
         content = client.get("/admin/setup").text.split("<h2>Setup</h2>", 1)[1]
-        assert "Not connected" in content
-        assert ">Connected<" not in content
+        assert "Legacy hosted integration" not in content
+        assert 'href="/admin/portal"' not in content
+        assert "Not connected" in client.get("/admin/portal").text
 
 
 def test_cli_password_reset_applies_to_running_private_http_app(tmp_path, monkeypatch, capsys):
@@ -1609,8 +1607,8 @@ def test_portal_pairing_requires_installer_configuration_and_identity(admin):
     with TestClient(app, base_url=BASE) as client:
         login(client)
         setup = client.get("/admin/setup").text.split("<h2>Setup</h2>", 1)[1]
-        assert setup.index("/admin/mapping") < setup.index("/admin/portal")
-        assert "Connect to Carrier Portal" in setup
+        assert "Legacy hosted integration" not in setup
+        assert "/admin/portal" not in setup
         assert post(client, "identity", name="Carrier").status_code == 200
         page = client.get("/admin/portal").text
         assert "Portal connection is not configured yet" in page

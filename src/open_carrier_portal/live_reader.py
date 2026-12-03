@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -29,6 +30,7 @@ from open_carrier_portal.errors import (
 from open_carrier_portal.live_contract import (
     CircuitEndpoint,
     CircuitPage,
+    CircuitQuery,
     CircuitSummary,
     InventoryRef,
     LayoutPort,
@@ -247,6 +249,8 @@ async def _read(
     layout_enabled = False
     if isinstance(job, LiveRequest):
         approved = require()
+        if not approved.source_company_id:
+            raise AuthorizationError("approved billing company is missing")
         if job.visibility != approved.visibility:
             raise AuthorizationError("requested circuit view is not locally approved")
         layout_enabled = approved.visibility == "full_shared_path"
@@ -284,29 +288,90 @@ async def _read(
         monitoring_required=not layout_enabled,
         allow_unresolved_path_items=layout_enabled,
     )
-    reader.require_view(
-        "summary"
-        if job.operation == "circuits.list"
-        else "full_shared_path"
-        if layout_enabled
-        else "endpoints"
+    view = await read_circuit_view(
+        reader, job, layout_enabled=layout_enabled, inventory_links=inventory_links,
+        billing_company_id=approved.source_company_id if approved is not None else None,
+        companies=companies,
     )
+    if isinstance(job, LiveRequest):
+        if isinstance(view, LiveCircuit):
+            source_id = repository.source_resource_id(view.id, integration, "circuit")
+            if source_id is None:
+                raise ResourceNotFoundError()
+            await run_in_threadpool(
+                require_company_circuit,
+                repository,
+                connection,
+                metadata_path=metadata_path,
+                policy_id=str(job.policy_id),
+                revision=job.revision,
+                recipient_organization_id=str(job.recipient_organization_id),
+                circuit_source_id=source_id,
+            )
+        if require() != approved:
+            raise AuthorizationError("company policy changed during the live read")
+    elif (
+        repository.require_portal_owner_source(
+            connection,
+            source_profile_id=str(job.source_profile_id),
+            grant_id=str(job.grant_id),
+            layout=layout_enabled,
+        )
+        != profile
+    ):
+        raise AuthorizationError("owner source changed during the live read")
+    return LiveResult(
+        request_id=job.request_id,
+        page=view if isinstance(view, CircuitPage) else None,
+        circuit=view if isinstance(view, LiveCircuit) else None,
+    )
+
+
+async def read_circuit_view(
+    reader: CircuitReader,
+    job: CircuitQuery,
+    *,
+    layout_enabled: bool,
+    inventory_links: bool = False,
+    billing_company_id: str | None = None,
+    companies: list[dict[str, Any]] | None = None,
+    allow_summary_detail: bool = False,
+) -> CircuitPage | LiveCircuit:
+    """Project circuits from a source already authorized by the caller."""
+    source = reader.source
+    visibility = (
+        "summary" if job.operation == "circuits.list" else
+        "full_shared_path" if layout_enabled else "endpoints"
+    )
+    try:
+        reader.require_view(visibility)
+    except UpstreamResponseError:
+        if not allow_summary_detail or visibility == "summary":
+            raise
+        reader.require_view("summary")
+        visibility = "summary"
+        record_data_issue(
+            reader.issues,
+            "Endpoint and layout details need additional source mappings.",
+            event="circuit.data_unavailable",
+        )
     if job.operation == "circuits.list":
         if job.query.strip() or job.order != "source":
             rows = await run_in_threadpool(
                 source.fetch_explorer_page,
                 "circuits",
-                filters={"billing_company_id": approved.source_company_id} if approved else None,
+                filters={"billing_company_id": billing_company_id}
+                if billing_company_id is not None else None,
                 query=job.query,
                 order=job.order,
                 offset=job.offset,
                 limit=job.limit,
             )
-        elif approved is not None:
+        elif billing_company_id is not None:
             rows = await run_in_threadpool(
                 source.fetch_page,
                 "circuits",
-                {"billing_company_id": approved.source_company_id},
+                {"billing_company_id": billing_company_id},
                 offset=job.offset,
                 limit=job.limit,
             )
@@ -335,7 +400,7 @@ async def _read(
                 "Billing company names are unavailable: their mapping is incomplete.",
                 event="circuit.data_unavailable",
             )
-        elif company_ids and approved is None:
+        elif company_ids and billing_company_id is None:
             try:
                 companies = await run_in_threadpool(source.fetch_by_ids, "companies", company_ids)
             except (ConfigurationError, SourceDatabaseQueryError):
@@ -345,7 +410,7 @@ async def _read(
                     event="circuit.data_unavailable",
                 )
         company_names: dict[str, str] = {}
-        for company in companies:
+        for company in companies or ():
             name = None if company.get("name") is None else str(company["name"]).strip()
             if name:
                 if len(name) > 128:
@@ -382,27 +447,36 @@ async def _read(
                     billing_company_name=company_names.get(str(row.get("billing_company_id"))),
                 )
             )
-        result = LiveResult(
-            request_id=job.request_id,
-            page=CircuitPage(
-                items=items,
-                issues=reader.issues,
-                next_offset=job.offset + job.limit if len(rows) > job.limit else None,
-            ),
+        return CircuitPage(
+            items=items,
+            issues=reader.issues,
+            next_offset=job.offset + job.limit if len(rows) > job.limit else None,
         )
     else:
         assert job.circuit_id is not None
-        source_id = repository.source_resource_id(job.circuit_id, integration, "circuit")
+        source_id = reader.repository.source_resource_id(
+            job.circuit_id, reader.integration, "circuit",
+        )
         if source_id is None:
             raise ResourceNotFoundError()
         filters = {"source_id": source_id}
-        if approved is not None:
-            filters["billing_company_id"] = approved.source_company_id
+        if billing_company_id is not None:
+            filters["billing_company_id"] = billing_company_id
         rows = await reader.rows("circuits", filters)
         if not rows:
             raise ResourceNotFoundError()
         if len(rows) != 1:
             raise UpstreamResponseError("circuit identifier resolves to multiple rows")
+        if visibility == "summary":
+            details = await reader.details(job.circuit_id, rows[0], "summary")
+            return LiveCircuit(
+                id=details.id,
+                name=details.name,
+                description=details.description,
+                active=details.active,
+                endpoints=[UnavailableEndpoint(position="a"), UnavailableEndpoint(position="z")],
+                issues=reader.issues,
+            )
         details = await reader.details(job.circuit_id, rows[0], "endpoints")
         assert details.path is not None
         endpoints = []
@@ -457,43 +531,15 @@ async def _read(
                     )
                 )
             layout = LiveLayout(items=path_items)
-        if isinstance(job, LiveRequest):
-            await run_in_threadpool(
-                require_company_circuit,
-                repository,
-                connection,
-                metadata_path=metadata_path,
-                policy_id=str(job.policy_id),
-                revision=job.revision,
-                recipient_organization_id=str(job.recipient_organization_id),
-                circuit_source_id=source_id,
-            )
-        elif len(await reader.rows("circuits", {"source_id": source_id})) != 1:
+        if billing_company_id is None and len(await reader.rows("circuits", filters)) != 1:
             raise ResourceNotFoundError()
-        result = LiveResult(
-            request_id=job.request_id,
-            circuit=LiveCircuit(
-                inventory_links=inventory_links,
-                id=details.id,
-                name=details.name,
-                description=details.description,
-                active=details.active,
-                endpoints=endpoints,
-                layout=layout,
-                issues=reader.issues,
-            ),
+        return LiveCircuit(
+            inventory_links=inventory_links,
+            id=details.id,
+            name=details.name,
+            description=details.description,
+            active=details.active,
+            endpoints=endpoints,
+            layout=layout,
+            issues=reader.issues,
         )
-    if isinstance(job, LiveRequest):
-        if require() != approved:
-            raise AuthorizationError("company policy changed during the live read")
-    elif (
-        repository.require_portal_owner_source(
-            connection,
-            source_profile_id=str(job.source_profile_id),
-            grant_id=str(job.grant_id),
-            layout=layout_enabled,
-        )
-        != profile
-    ):
-        raise AuthorizationError("owner source changed during the live read")
-    return result

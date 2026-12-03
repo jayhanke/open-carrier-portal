@@ -1,11 +1,4 @@
 (() => {
-  const directAccess = document.getElementById("direct-partners");
-  const directShortcut = document.querySelector('[data-action-id="connector.partners.jump.direct"]');
-  if (directAccess && directShortcut) {
-    directShortcut.addEventListener("click", () => { directAccess.open = true; });
-    if (location.hash === "#direct-partners") directAccess.open = true;
-  }
-
   const approval = document.querySelector('form[action="/admin/link-portal-company"]');
   if (!approval) return;
 

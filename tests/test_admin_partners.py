@@ -90,10 +90,14 @@ def test_partners_empty_state_and_progressive_enhancement_asset(admin):
         assert "Pair Carrier Portal" in markup
         assert "Select a database connection above" in markup
         assert 'action="/admin/link-portal-company"' not in markup
-        assert '<a href="#direct-partners"' in markup
-        assert '<details class="partner-advanced" id="direct-partners">' in markup
-        assert "Advanced: direct connector access" in markup
-        assert "No portal account or pairing is needed." in markup
+        assert '<a href="/admin/remote"' in markup
+        assert 'action="/admin/partner"' not in markup
+        peer = client.get("/admin/remote").text
+        assert "Connect to a partner" in peer and "Let a partner connect to us" in peer
+        assert 'action="/admin/remote"' in peer and 'action="/admin/remote-test"' in peer
+        assert 'action="/admin/partner"' in peer and 'action="/admin/revoke-partner"' in peer
+        assert 'action="/admin/share"' in peer and 'action="/admin/unshare"' in peer
+        assert "No portal account or pairing is needed." in peer
         script = client.get("/admin/assets/partners.js")
         assert script.status_code == 200
         assert script.headers["content-type"].startswith("text/javascript")

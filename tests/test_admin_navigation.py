@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import re
-from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from test_admin import BASE, csrf, login, post
@@ -19,7 +18,9 @@ def navigation(browser):
     utility = re.search(
         r'<nav class="utility-navigation".*?</nav>', response.text, re.DOTALL
     ).group()
-    setup = re.search(r'<nav class="setup-navigation".*?</nav>', response.text, re.DOTALL).group()
+    assert 'class="setup-navigation"' not in response.text
+    settings = browser.get("/admin/setup")
+    setup = re.search(r'<nav class="setup-navigation".*?</nav>', settings.text, re.DOTALL).group()
     return utility, setup
 
 
@@ -34,12 +35,17 @@ def test_utility_navigation_is_above_setup_and_visits_do_not_complete_steps(admi
     with TestClient(app, base_url=BASE) as browser:
         login(browser)
         utility, setup = navigation(browser)
-        for section in ("setup", "logs", "account"):
+        assert browser.get("/").url.path == "/admin/home"
+        assert browser.get("/admin").url.path == "/admin/home"
+        home = browser.get("/admin/home").text
+        assert "Setup to-do" in home and 'action="/admin/circuits"' in home
+        assert 'class="setup-navigation"' not in home
+        for section in ("home", "circuits", "remote", "setup", "logs", "account"):
             assert f'href="/admin/{section}"' in utility
             assert f'href="/admin/{section}"' not in setup
         assert 'action="/admin/logout"' in utility
         assert "data-setup-complete" not in utility
-        sections = ("identity", "sources", "mapping", "portal", "partners", "remote")
+        sections = ("identity", "sources", "mapping")
         for section in sections:
             assert not completed(setup, section)
             assert browser.get("/admin/" + section).status_code == 200
@@ -84,6 +90,7 @@ def test_configuration_checks_change_without_connecting_to_source(admin, tmp_pat
         assert completed(setup, "identity")
         assert completed(setup, "sources")
         assert completed(setup, "mapping")
+        assert "Setup to-do" not in browser.get("/admin/home").text
         assert not database.exists()
         dashboard = browser.get("/admin/setup").text.split("<h2>Setup</h2>", 1)[1]
         assert "legacy API-default selection is separate" in dashboard
@@ -91,6 +98,9 @@ def test_configuration_checks_change_without_connecting_to_source(admin, tmp_pat
         store.save("observium", {"url": "https://monitoring.example"})
         _, setup = navigation(browser)
         assert not completed(setup, "mapping")
+        home = browser.get("/admin/home").text
+        assert "Complete your database mappings" in home
+        assert "Connect a network database" not in home
         store.save("observium", {})
         repo.put_source_database_profile(
             name="selected",
@@ -112,20 +122,6 @@ def test_configuration_checks_change_without_connecting_to_source(admin, tmp_pat
         assert not completed(setup, "sources")
         assert not completed(setup, "mapping")
         assert not database.exists()
-        store.save("remote:partner", {"url": "https://partner.example"})
-        assert not completed(navigation(browser)[1], "remote")
-        store.save(
-            "remote:partner",
-            {
-                "url": "https://partner.example",
-                "client": "client",
-                "secret_env": "PARTNER_SECRET",
-                "scope": "circuits:read",
-            },
-        )
-        assert completed(navigation(browser)[1], "remote")
-        store.save("remote:partner", {})
-        assert not completed(navigation(browser)[1], "remote")
         with repo._connection() as db:
             db.execute(
                 "UPDATE source_database_profiles SET enabled=1,mapping_json='{' "
@@ -138,25 +134,6 @@ def test_configuration_checks_change_without_connecting_to_source(admin, tmp_pat
             row["event"].startswith("setup.mapping_invalid")
             for row in store.recent_events("database")
         )
-
-
-def test_sharing_check_is_not_limited_to_first_hundred_rows(admin):
-    app, _, _ = admin
-    repo = app.state.repository
-    partner = repo.create_partner("Partner")
-    with repo._connection() as db:
-        for number in range(102):
-            db.execute(
-                "INSERT INTO circuit_shares "
-                "(share_id,circuit_source_id,partner_id,visibility,status,shared_at) "
-                "VALUES (?,?,?,'endpoints',?,'now')",
-                (str(uuid4()), str(number), partner, "active" if number == 101 else "revoked"),
-            )
-    with TestClient(app, base_url=BASE) as browser:
-        login(browser)
-        assert completed(navigation(browser)[1], "partners")
-        repo.revoke_partner(partner)
-        assert not completed(navigation(browser)[1], "partners")
 
 
 def test_mapping_checks_all_enabled_connections_and_ignores_disabled_ones(admin, tmp_path):
@@ -222,22 +199,17 @@ def test_readiness_checks_enabled_connections_without_selecting_api_default(
         assert app.state.admin_store.get("source") == {}
 
 
-def test_pairing_and_sharing_checks_follow_current_configuration(admin, company_link):
-    app, _, connection_file = admin
+def test_existing_pairing_links_are_available_only_in_legacy_setup_section(admin, company_link):
+    app, _, _ = admin
     with TestClient(app, base_url=BASE) as browser:
         login(browser)
         _, setup = navigation(browser)
-        assert completed(setup, "portal") and completed(setup, "partners")
-        identity = app.state.repository.get_connector_identity()
-        app.state.repository.put_connector_identity(identity.model_copy(update={"enabled": False}))
-        _, setup = navigation(browser)
-        assert not completed(setup, "portal") and not completed(setup, "partners")
-        app.state.repository.put_connector_identity(identity)
-        data = json.loads(connection_file.read_text())
-        data["connector_id"] = str(uuid4())
-        connection_file.write_text(json.dumps(data))
-        _, setup = navigation(browser)
-        assert not completed(setup, "portal")
+        assert "/admin/portal" not in setup and "/admin/partners" not in setup
+        home = browser.get("/admin/home").text
+        assert "/admin/portal" not in home and "/admin/partners" not in home
+        settings = browser.get("/admin/setup").text
+        assert "Legacy hosted integration" in settings
+        assert 'href="/admin/portal"' in settings and 'href="/admin/partners"' in settings
 
 
 def test_logs_preserve_all_histories_and_legacy_diagnostics_redirect(admin):

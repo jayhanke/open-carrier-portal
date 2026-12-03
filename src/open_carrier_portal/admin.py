@@ -21,6 +21,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from pydantic import ValidationError
 from starlette.datastructures import FormData
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -38,11 +39,24 @@ from open_carrier_portal.diagnostics import (
     log_failure,
     request_reference,
 )
-from open_carrier_portal.errors import ConnectorError, SourceDatabaseError
+from open_carrier_portal.errors import (
+    ConfigurationError,
+    ConnectorError,
+    ResourceNotFoundError,
+    SourceDatabaseError,
+)
 from open_carrier_portal.interactions import (
     current_interaction,
     interaction_meta,
     logs_markup,
+)
+from open_carrier_portal.live_contract import CircuitPage, CircuitQuery
+from open_carrier_portal.local_circuits import (
+    circuit_detail,
+    circuit_list,
+    circuit_search,
+    circuits_url,
+    read_local_circuits,
 )
 from open_carrier_portal.models import ConnectorIdentity
 from open_carrier_portal.owner_access import approve_owner_source
@@ -77,7 +91,9 @@ from open_carrier_portal.source_database import (
 
 SCOPES = ALLOWED_SCOPES
 SECTIONS = (
+    "home",
     "setup",
+    "circuits",
     "identity",
     "portal",
     "sources",
@@ -88,11 +104,13 @@ SECTIONS = (
     "account",
 )
 SECTION_LABELS = {
+    "circuits": "Our Circuits",
     "portal": "Carrier Portal",
     "sources": "Connections",
-    "remote": "Partner connections",
+    "remote": "Partner Connections",
 }
-SETUP_SECTIONS = ("identity", "sources", "mapping", "portal", "partners", "remote")
+SETUP_SECTIONS = ("identity", "sources", "mapping")
+PRIMARY_SECTIONS = ("home", "circuits", "remote", "setup", "logs", "account")
 
 
 def escape(value: object) -> str:
@@ -333,7 +351,7 @@ def create_admin_app(
             set_session_cookie(response, token)
         return response
 
-    def setup_navigation() -> str:
+    def setup_status() -> dict[str, tuple[bool, str]]:
         identity = repository.get_connector_identity()
         identity_ready = bool(identity and identity.enabled)
         profiles = repository.enabled_source_database_profiles()
@@ -357,45 +375,16 @@ def create_admin_app(
                 if missing:
                     mapping_ready = False
                     mapping_status = "Required fields still need mapping in an enabled connection."
-        portal = None
-        portal_status = "Optional: pair this connector with Carrier Portal."
-        if connection_file.exists():
-            try:
-                portal = paired_portal()
-            except (ValueError, OSError) as exc:
-                log_failure("portal", "setup.pairing_invalid", exc)
-                portal_status = "Pairing is unavailable. Review Carrier Portal and Logs."
-            else:
-                portal_status = "Paired. This does not confirm source-database health."
-        sharing_ready = repository.has_active_circuit_shares()
-        sharing_status = "Optional: configure an approved company link or circuit share."
-        if portal:
-            try:
-                sharing_ready = sharing_ready or any(
-                    local.receipt is not None and local.policy.state != "revoked"
-                    for local in repository.list_portal_policies(portal)
-                )
-            except ValueError as exc:
-                log_failure("portal", "setup.sharing_invalid", exc)
-                sharing_status = "Saved sharing configuration is invalid. Review Partners and Logs."
-        remote_ready = any(
-            all(remote.get(key) for key in ("url", "client", "secret_env", "scope"))
-            for remote in (
-                store.get("remote:" + name) for name in store.names("remote:")
-            )
-        )
-        completed = {
+        return {
             "identity": (identity_ready, "An enabled company identity is configured."),
             "sources": (
                 source_ready, "Enabled database connections are configured; test their connections."
             ),
             "mapping": (mapping_ready, mapping_status),
-            "portal": (portal is not None, portal_status),
-            "partners": (sharing_ready, sharing_status),
-            "remote": (
-                remote_ready, "Optional: configure a direct partner connection."
-            ),
         }
+
+    def setup_navigation() -> str:
+        completed = setup_status()
         links = ""
         for section in SETUP_SECTIONS:
             done, explanation = completed[section]
@@ -410,8 +399,7 @@ def create_admin_app(
             )
         return (
             '<nav class="setup-navigation" aria-label="Connector setup steps">'
-            + links + '<p>Checks show configured setup, not live service health. '
-            'Portal and partner sharing are optional.</p></nav>'
+            + links + '<p>Checks show configured setup, not live service health.</p></nav>'
         )
 
     def page(
@@ -436,10 +424,10 @@ def create_admin_app(
             + "".join(
                 f'<a data-action-id="connector.nav.{s}" href="/admin/{s}">'
                 f'{escape(SECTION_LABELS.get(s, s.title()))}</a>'
-                for s in SECTIONS if s not in SETUP_SECTIONS
+                for s in PRIMARY_SECTIONS
             )
             + form("logout", csrf, "", "Sign out")
-            + "</nav>" + setup_navigation()
+            + "</nav>"
             if signed_in
             else ""
         )
@@ -457,6 +445,7 @@ def create_admin_app(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {interaction_meta("connector")}
 {'<meta name="ocp-log-endpoint" content="/admin/interactions">' if signed_in else ''}
+{'<link rel="stylesheet" href="/admin/assets/circuits.css">' if title == "Our Circuits" else ''}
 <script src="/admin/assets/interactions.js" defer></script>
 <title>{escape(title)} | Connector administration</title><style>
 body{{margin:0;background:#f1f5f9;color:#172b3a;font:16px system-ui,sans-serif}}
@@ -471,6 +460,15 @@ nav a{{display:inline-block;margin:.4rem .9rem .4rem 0;color:#075985}}
 .step-check{{color:#64748b;font-weight:700}}.step-check.complete{{color:#166534}}
 .sr-only{{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
 clip:rect(0,0,0,0);white-space:nowrap;border:0}}
+.dashboard-welcome{{background:#205454;color:white;padding:1.4rem;border-radius:10px}}
+.dashboard-welcome h3{{margin:.35rem 0}}.dashboard-welcome p{{margin:.4rem 0}}
+.dashboard-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));
+gap:1rem;margin:1rem 0}}
+.nav-card{{border:1px solid #ccd8e3;border-radius:10px;padding:1rem;background:#f8fafc}}
+.nav-card h3{{margin-top:0}}.nav-card a{{color:#075985;font-weight:650}}
+.quick-search{{display:flex;align-items:end;gap:.75rem;flex-wrap:wrap}}
+.quick-search label,.quick-search button{{margin:0}}.quick-search input{{width:auto}}
+.peer-panel{{margin:1rem 0}}.peer-panel code{{overflow-wrap:anywhere}}
 label{{display:block;margin:.8rem 0}}input,select,textarea,button{{font:inherit;padding:.55rem}}
 input,textarea{{display:block;width:95%;max-width:44rem;border:1px solid #94a3b8;border-radius:5px}}
 textarea{{height:20rem}}button{{background:#075985;color:white;border:0;border-radius:5px;
@@ -694,14 +692,14 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
 .setup-card{{padding-left:3.6rem}}.setup-card::before{{left:.7rem}}
 .setup-card .setup-secondary{{display:block;margin:.6rem 0 0}}
 .portal-step{{gap:.7rem}}main{{margin:1rem auto}}}}
-</style><main><h1>Carrier connector</h1><p>Local administration. Hosted portal is optional.</p>
+</style><main><h1>Open Carrier Portal</h1>
 {session_ui}{nav}<section><h2>{escape(title)}</h2>{content}</section></main></html>""",
             status_code=status,
             headers={
                 "Cache-Control": "no-store",
                 "X-Content-Type-Options": "nosniff",
                 "Content-Security-Policy": (
-                    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+                    "default-src 'none'; style-src 'self' 'unsafe-inline'; form-action 'self'; "
                     "script-src 'self'; connect-src 'self'; "
                     "frame-ancestors 'none'; base-uri 'none'"
                 ),
@@ -1122,6 +1120,50 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
         portal_company_id: str = "",
     ) -> str:
         identity = repository.get_connector_identity()
+        if section == "home":
+            tasks = {
+                "identity": "Set your company identity",
+                "sources": "Connect a network database",
+                "mapping": "Complete your database mappings",
+            }
+            missing = [
+                (route, tasks[route], explanation)
+                for route, (done, explanation) in setup_status().items() if not done
+            ]
+            todos = (
+                '<div class="notice" role="status"><h3>Setup to-do</h3><ul>'
+                + "".join(
+                    f'<li><a href="/admin/{route}">{label}</a> &mdash; {escape(explanation)}</li>'
+                    for route, label, explanation in missing
+                )
+                + '</ul><a href="/admin/setup">Open Setup</a></div>'
+                if missing else ""
+            )
+            cards = (
+                ("Our Circuits", "Browse your own live circuit inventory.", "/admin/circuits"),
+                ("Partner Connections", "Connect to another carrier or share with one.",
+                 "/admin/remote"),
+                ("Setup", "Manage your identity, database connections, and mappings.",
+                 "/admin/setup"),
+            )
+            company = escape(identity.organization_name) if identity and identity.enabled else ""
+            return (
+                '<div class="dashboard-welcome"><p>Company workspace</p>'
+                f'<h3>{company or "Welcome to Open Carrier Portal"}</h3>'
+                '<p>Browse your network and manage direct carrier connections.</p></div>'
+                + todos
+                + '<div class="dashboard-grid">'
+                + "".join(
+                    f'<article class="nav-card"><h3>{title}</h3><p>{description}</p>'
+                    f'<a href="{url}">Open {title} &rarr;</a></article>'
+                    for title, description, url in cards
+                )
+                + '</div><h3>Quick Search</h3>'
+                '<form class="quick-search" method="get" action="/admin/circuits">'
+                '<label>Search circuits on the default database'
+                '<input type="search" name="q" maxlength="120" required></label>'
+                '<button type="submit">Search</button></form>'
+            )
         snapshot = repository.administration_snapshot()
         if section == "setup":
             source = settings.source_database_profile or store.get("source").get("name", "")
@@ -1129,23 +1171,6 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
             identity_ready = bool(identity and identity.enabled)
             source_selected = bool(profile and profile.enabled)
             connections_configured = bool(repository.enabled_source_database_profiles())
-            portal = store.get("heartbeat")
-            paired = connection_file.exists()
-            connected = bool(
-                paired
-                and not portal.get("error")
-                and portal.get("seen")
-                and time.time() - float(portal["seen"]) < 90
-            )
-            portal_status = (
-                "Connected"
-                if connected
-                else "Needs attention"
-                if paired and portal.get("error")
-                else "Paired"
-                if paired
-                else "Not connected"
-            )
             steps = (
                 (
                     "identity",
@@ -1156,7 +1181,7 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                     "Keep your company details up to date."
                     if identity_ready
                     else "Set your company name so partners can identify this connector. "
-                    "An enabled company identity is also needed for portal pairing.",
+                    "This name identifies your local workspace.",
                     "Review company" if identity else "Set up company",
                 ),
                 (
@@ -1180,7 +1205,7 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                     if source
                     else "Enabled database connections are configured. Test their connections "
                     "and mappings before sharing. A legacy API-default selection is separate "
-                    "and is not required for portal browsing."
+                    "and is not required for local browsing."
                     if connections_configured
                     else "Add your database and monitoring connections. You can manage "
                     "existing connections or add more as your setup grows.",
@@ -1196,14 +1221,13 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                     "Review field mapping",
                 ),
                 (
-                    "portal",
-                    "Carrier Portal (optional)",
-                    portal_status,
-                    "good" if connected else "attention" if paired and portal.get("error") else "",
-                    "Link this connector to your company account with a one-time pairing code. "
-                    "Not required for direct partner sharing. Currently provides registration "
-                    "and online status, plus owner-approved company policy synchronization.",
-                    "View portal connection" if paired else "Connect to Carrier Portal",
+                    "remote",
+                    "Partner Connections (optional)",
+                    "Optional",
+                    "",
+                    "Connect to another carrier or let a partner connect to this instance. "
+                    "No hosted portal account is required.",
+                    "Manage partner connections",
                 ),
             )
             cards = "".join(
@@ -1212,17 +1236,18 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                 f'<span class="setup-badge {tone}">{escape(status)}</span></div>'
                 f"<p>{escape(description)}</p>"
                 f'<a href="/admin/{route}">{escape(action)} &rarr;</a>'
-                + (
-                    '<a class="setup-secondary" href="/admin/remote">'
-                    "Manage partner connections &rarr;</a>"
-                    if route == "sources"
-                    else ""
-                )
                 + "</li>"
                 for route, title, status, tone, description, action in steps
             )
+            legacy = (
+                '<details><summary>Legacy hosted integration</summary>'
+                '<p><a href="/admin/portal">Connect to Carrier Portal</a> &middot; '
+                '<a href="/admin/partners">Hosted company sharing</a></p></details>'
+                if connection_file.exists() or settings.portal_url else ""
+            )
             return (
-                '<p class="setup-intro">Complete these steps to set up your connector. '
+                setup_navigation()
+                + '<p class="setup-intro">Complete these steps to set up your connector. '
                 "You can return to any step later to update your settings.</p>"
                 f'<ol class="setup-steps">{cards}'
                 '<li class="setup-card setup-verify"><div class="setup-card-head">'
@@ -1230,16 +1255,10 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                 "<p>A saved source profile is not a health check. Run validation to check "
                 "source connectivity and mapped columns.</p>"
                 + form("readiness", csrf, "", "Run readiness checks")
-                + '<p><a class="portal-link" href="/admin/logs">View logs &rarr;</a>'
-                '</p></li><li class="setup-card"><div class="setup-card-head">'
-                '<h3>Choose what to share</h3><span class="setup-badge">Your control</span></div>'
-                "<p>Add trusted partners and grant only the resources they need. "
-                "Circuit access also requires an explicit circuit share. "
-                "No partner access is granted just by completing setup.</p>"
-                '<a href="/admin/partners">Manage partner access &rarr;</a></li></ol>'
+                + '<p><a class="portal-link" href="/admin/logs">View logs &rarr;</a></p></li></ol>'
                 '<p class="setup-footnote">After selecting a database or changing monitoring '
-                "settings, restart the connector service to apply them. "
-                "A portal heartbeat does not confirm source-database health.</p>"
+                "settings, restart the connector service to apply them to the partner API.</p>"
+                + legacy
             )
         if section == "identity":
             return (
@@ -1703,7 +1722,7 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                 'Link a company</a>'
                 '<a href="#shared-companies" data-action-id="connector.partners.jump.sharing">'
                 'Manage sharing</a>'
-                '<a href="#direct-partners" data-action-id="connector.partners.jump.direct">'
+                '<a href="/admin/remote" data-action-id="connector.partners.jump.direct">'
                 'Connect without the portal</a></nav>'
                 '<div class="partner-workspace"><div class="partner-panel">'
                 + company_directory(
@@ -1717,17 +1736,24 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                 + '</div><aside class="partner-panel" aria-labelledby="shared-companies">'
                 + portal_policy_content(csrf)
                 + '</aside></div><script src="/admin/assets/partners.js" defer></script>'
-                '<details class="partner-advanced" id="direct-partners">'
-                '<summary>Advanced: direct connector access '
-                "(not portal sharing)</summary>"
-                "<h3>Partner access</h3>"
+            )
+        if section == "remote":
+            issuer = identity.issuer_url if identity and identity.enabled else settings.issuer_url
+            address = (
+                f"<p>Configured issuer: <code>{escape(issuer)}</code>. "
+                "Confirm this is the public HTTPS address partners can reach.</p>"
+                if urlsplit(issuer).scheme == "https"
+                else "<p>Use your public HTTPS partner API address, not the private admin URL.</p>"
+            )
+            incoming = (
+                '<section class="peer-panel" id="incoming"><h3>Let a partner connect to us</h3>'
                 "<p>No portal account or pairing is needed. To let another company query this "
                 "connector, create its credential and access grants below. Give them this "
                 "connector's HTTPS address, client ID and one-time secret privately. "
-                'They configure those under <a href="/admin/remote" '
-                'data-action-id="connector.partners.direct.outbound">Partner connections</a> '
-                "on their connector. For access in both directions, repeat on the other connector."
-                "</p><p>Confirm bilateral consent "
+                "They enter the connection in their own Partner Connections page. "
+                "For access in both directions, repeat on the other connector.</p>"
+                + address
+                + "<p>Confirm bilateral consent "
                 "out of band. Grants with no resource IDs cover ALL resources in that scope.</p>"
                 + table(snapshot["partners"])
                 + table(snapshot["clients"])
@@ -1775,16 +1801,15 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                     field("partner", "Partner ID") + field("circuit", "Local source circuit ID"),
                     "Revoke circuit share",
                 )
-                + "</details>"
+                + "</section>"
             )
-        if section == "remote":
             name = selected_profile or "partner"
             remote = store.get("remote:" + name)
             return (
-                '<p>For portal company sharing, use <a href="/admin/partners">Partners</a>. '
-                "Recipients view shared circuits in the portal; no direct connection setup "
-                "is needed here.</p>"
-                "<details><summary>Advanced: direct connection to another connector</summary>"
+                '<nav aria-label="Partner connection directions">'
+                '<a href="#outgoing">Connect to a partner</a>'
+                '<a href="#incoming">Let a partner connect to us</a></nav>'
+                '<section class="peer-panel" id="outgoing"><h3>Connect to a partner</h3>'
                 "<p>Query another company's connector independently of the hosted portal. "
                 "They must issue credentials and grants first. "
                 "Credentials remain in environment variables; "
@@ -1822,7 +1847,8 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                     + field("circuit", "Partner opaque circuit ID"),
                     "View authorized circuit details",
                 )
-                + "</details>"
+                + "</section>"
+                + incoming
             )
         if section == "account":
             return (
@@ -2683,13 +2709,17 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
         return JSONResponse(result)
 
     @app.get("/")
-    async def root():
-        return RedirectResponse("/admin/setup", status_code=303)
-
-    @app.get("/")
     @app.get("/admin")
     async def admin_home():
-        return RedirectResponse("/admin/setup", status_code=303)
+        return RedirectResponse("/admin/home", status_code=303)
+
+    @app.get("/admin/assets/circuits.css", include_in_schema=False)
+    async def circuits_styles():
+        return Response(
+            Path(__file__).with_name("circuits.css").read_bytes(),
+            media_type="text/css",
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
 
     @app.get("/admin/{section}")
     async def admin_page(section: str, request: Request):
@@ -2733,6 +2763,84 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
             )
         request.state.admin_activity = request.cookies["ocp_admin"]
         request.scope["interaction_page"] = f"admin/{section}"
+        if section == "circuits":
+            def circuits_page(content: str, *, status: int = 200):
+                return page(
+                    "Our Circuits", content, session["csrf"],
+                    status=status, username=session["username"],
+                )
+
+            params = request.query_params
+            circuit_id = params.get("circuit")
+            try:
+                query = CircuitQuery.model_validate({
+                    "operation": "circuits.read" if circuit_id is not None else "circuits.list",
+                    "circuit_id": circuit_id,
+                    "query": params.get("q", ""),
+                    "order": params.get("order", "source"),
+                    "offset": int(params.get("offset", "0")),
+                    "limit": int(params.get("limit", "50")),
+                })
+            except ValueError:
+                log_event("admin", "circuits.invalid_query", "Invalid local circuit filters.")
+                return circuits_page(
+                    '<p role="alert">Invalid circuit filters. '
+                    '<a href="/admin/circuits">Reset filters</a>.</p>', status=400,
+                )
+            profiles = repository.enabled_source_database_profiles()
+            source_id = params.get("source")
+            if not profiles and source_id is None and circuit_id is None:
+                return circuits_page(
+                    '<p>No enabled databases. Add one under <a href="/admin/sources">'
+                    'Connections</a>, then map circuits under <a href="/admin/mapping">'
+                    'Mapping</a>.</p>'
+                )
+            if source_id is None and circuit_id is None and profiles:
+                source_id = profiles[0].profile_id
+            profile = next((item for item in profiles if item.profile_id == source_id), None)
+            if profile is None:
+                return circuits_page(
+                    '<p role="alert">The selected database is unavailable. '
+                    '<a href="/admin/circuits">Choose a database</a>.</p>', status=404,
+                )
+            list_url = circuits_url(profile.profile_id, query)
+            effective = settings
+            if circuit_id is not None:
+                try:
+                    effective = configured_settings(settings, store)
+                except ValueError as exc:
+                    log_failure("observium", "circuits.monitoring_configuration_failed", exc)
+            try:
+                result = await read_local_circuits(repository, effective, profile, query)
+            except ResourceNotFoundError:
+                return circuits_page(
+                    '<p role="alert">This circuit is no longer available for that database. '
+                    f'<a href="{escape(list_url)}">Back to circuit list</a>.</p>', status=404,
+                )
+            except ValidationError:
+                log_event(
+                    "database", "circuits.invalid_data",
+                    "Source data does not match the circuit view; source values were not logged.",
+                    level=logging.ERROR,
+                )
+            except (
+                ConfigurationError, ConnectorError, SourceDatabaseError, OSError, TimeoutError,
+            ) as exc:
+                log_failure("database", "circuits.read_failed", exc)
+            else:
+                store.audit(session["username"], "local." + query.operation)
+                if isinstance(result, CircuitPage):
+                    return circuits_page(
+                        "<p>Live circuit inventory from this instance's connected databases.</p>"
+                        + circuit_search(profiles, profile.profile_id, query)
+                        + circuit_list(result, profile.profile_id, query)
+                    )
+                return circuits_page(circuit_detail(result, list_url))
+            return circuits_page(
+                circuit_search(profiles, profile.profile_id, query)
+                + '<p role="alert">Could not read circuit data. Check the source connection, '
+                'circuit mappings, and Logs.</p>', status=503,
+            )
         if section == "logs":
             action = request.query_params.get("action_id", "")
             interaction = request.query_params.get("interaction_id", "")
@@ -2886,7 +2994,7 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                         status=401,
                         signed_in=False,
                     )
-                response = RedirectResponse("/admin/setup", status_code=303)
+                response = RedirectResponse("/admin/home", status_code=303)
                 set_session_cookie(response, result[0])
                 response.delete_cookie("ocp_admin_login")
                 log_event("admin", "login.succeeded", "Administrator authenticated.")
@@ -2928,9 +3036,16 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                 "Administrator action completed.",
                 action=action,
             )
+            back = (
+                '<a href="/admin/remote">Back to Partner Connections</a>'
+                if action in {
+                    "partner", "revoke-partner", "share", "unshare",
+                    "remote", "remote-test", "remote-circuit",
+                } else '<a href="/admin/setup">Back to setup</a>'
+            )
             return page(
                 "Result",
-                content + '<p><a href="/admin/setup">Back to setup</a></p>',
+                content + f"<p>{back}</p>",
                 expected,
                 username=session["username"],
             )

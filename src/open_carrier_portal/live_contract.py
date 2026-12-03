@@ -219,11 +219,7 @@ class CircuitPage(WireModel):
         return self
 
 
-class LiveQuery(WireModel):
-    request_id: UUID
-    connector_id: UUID
-    owner_organization_id: UUID
-    expires_at: float
+class CircuitQuery(WireModel):
     operation: Literal["circuits.list", "circuits.read"]
     circuit_id: str | None = Field(default=None, pattern=r"^circuit_[a-f0-9]{24}$")
     query: str = Field(default="", max_length=120)
@@ -236,6 +232,13 @@ class LiveQuery(WireModel):
         if (self.operation == "circuits.read") != (self.circuit_id is not None):
             raise ValueError("only a circuit read requires a circuit ID")
         return self
+
+
+class LiveQuery(CircuitQuery):
+    request_id: UUID
+    connector_id: UUID
+    owner_organization_id: UUID
+    expires_at: float
 
 
 class LiveRequest(LiveQuery):

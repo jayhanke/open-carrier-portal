@@ -78,6 +78,22 @@ circuit records or independent path-component routes.
 
 ### Read-only circuit-sharing v1
 
+#### Our Circuits (self-hosted)
+
+Sign in to your OCP instance with a local administrator account and select
+**Our Circuits** (`/admin/circuits`). Add a read-only network database under
+**Connections** and configure its circuit fields under **Mapping**. The page reads
+directly from the selected enabled database: search and sort the circuit list, then
+open a circuit for A/Z endpoints, ordered layout, and Observium readings where
+configured and mapped. Incomplete source details are labeled rather than inferred.
+No hosted account, pairing, or approval to export the database is required.
+
+The page uses the existing local administrator session. Keep `/admin` and its assets
+on the private staff network; do not expose them at a public partner API ingress.
+The existing hosted workflows remain available for current deployments. Direct
+partner browsing will be a separate **Shared With Us** view; this page only reads
+local sources.
+
 The connector keeps identity, partners, relationships, OAuth clients, grants, circuit
 shares, opaque resource-ID mappings, source configuration and audit records locally.
 Local administration also needs its own accounts, sessions and settings. It does not
@@ -555,10 +571,20 @@ ocp serve
 
 Choose a private password of 10-256 characters at the terminal prompts. There is no
 default account, public account registration, or web-based first-admin bootstrap.
-Open **http://127.0.0.1:8000/admin/setup**. The wizard checklist guides you through
-company identity, optional portal pairing, source connections, mapping validation,
-and sharing review. Existing `ocp init` identities and source profiles are reused.
-Changing the company name preserves organization and connector IDs.
+Open **http://127.0.0.1:8000/admin**. After sign-in, Home shows quick circuit search
+and setup to-dos for any missing company identity, source connections, or mappings.
+Review and run readiness checks under **Setup** (`/admin/setup`). Existing `ocp init`
+identities and source profiles are reused. Changing the company name preserves
+organization and connector IDs. Existing hosted integrations are available in a legacy
+section of Setup when configured; hosted pairing is not a self-hosted setup step.
+
+Open **Partner Connections** (`/admin/remote`) to configure either direction. On the
+instance sharing data, provision a credential for the receiving company and explicitly
+grant and share the circuits it should see. Send the public HTTPS partner API address,
+client ID, one-time-displayed client secret and allowed scope privately. On the receiving
+instance, put the secret in the service environment, then enter its variable name and
+the other connection details and test the connection. For mutual sharing, repeat in
+the other direction. This workflow does not use a hosted account or an invitation link.
 
 For a connector on another server, use an SSH tunnel from your workstation:
 
