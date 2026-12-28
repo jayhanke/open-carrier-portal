@@ -1,0 +1,106 @@
+:root {
+  --portal-teal: #095051;
+  --portal-teal-light: #0a6364;
+  --portal-gold: #806235;
+  --portal-gold-light: #be965c;
+  --portal-ink: #343a40;
+  --portal-muted: #59666c;
+  --portal-border: #e2e5e8;
+}
+
+* { box-sizing: border-box; }
+body { min-height: 100vh; display: flex; flex-direction: column; background: #f8f9fa;
+  color: var(--portal-ink); font: 15px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+a { color: var(--portal-teal); text-decoration: none; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 3px solid var(--portal-gold-light); outline-offset: 3px; }
+h1, h2, h3, h4 { line-height: 1.3; overflow-wrap: anywhere; }
+main { width: 100%; max-width: 1440px; flex: 1; margin: 0 auto; padding: 36px 24px 64px; }
+main > .app-content { min-width: 0; }
+.app-content { padding: 28px; border-color: var(--portal-border); border-radius: 12px;
+  box-shadow: 0 2px 8px #00000008; }
+.app-content > h2 { color: var(--portal-teal); font-size: 1.55rem; margin: 0 0 22px; }
+.app-content section, .app-content article, .app-content nav { border-color: var(--portal-border); }
+
+.app-header { background: var(--portal-teal); box-shadow: 0 4px 12px #0002; }
+.app-frame { max-width: 1440px; margin: auto; padding: 18px 24px 0; }
+.app-brand { display: inline-flex; align-items: center; gap: 12px; color: white; }
+.app-brand:hover { text-decoration: none; }
+.app-brand svg { width: 46px; height: 46px; flex: none; }
+.app-brand strong { display: block; font-size: 1.55rem; letter-spacing: .08em; line-height: 1.15; }
+.app-brand small { display: block; color: #d6e4e3; font-size: .72rem; font-weight: 600;
+  letter-spacing: .15em; text-transform: uppercase; }
+.app-header .utility-navigation { display: flex; align-items: center; flex-wrap: wrap;
+  gap: 5px 10px; margin: 16px 0 0; padding: 9px 0; background: none; border: 0;
+  border-top: 1px solid #ffffff30; border-radius: 0; }
+.app-header .utility-navigation a { margin: 0; padding: 5px 10px; color: #dbe8e7;
+  font-size: .85rem; font-weight: 650; border-radius: 5px; }
+.app-header .utility-navigation a:hover { color: white; background: #ffffff1c; text-decoration: none; }
+.app-header .utility-navigation a[aria-current="page"] { color: white;
+  background: var(--portal-gold); }
+.app-header .utility-navigation form { margin-left: auto; }
+.app-header .utility-navigation button { margin: 0; padding: 5px 0; background: none;
+  color: #f0cf9e; font-size: .85rem; }
+.app-header .utility-navigation button:hover { color: white; text-decoration: underline; }
+.app-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px 24px;
+  padding: 24px max(24px, calc((100vw - 1392px)/2)); background: var(--portal-teal);
+  color: #dbe8e7; font-size: .8rem; }
+.app-footer div { color: white; font-weight: 700; }
+
+button, input, select, textarea { border-radius: 8px; }
+button, .portal-button { background: var(--portal-teal); font-weight: 650; }
+button:hover, .portal-button:hover { background: var(--portal-teal-light); }
+input, select, textarea { border: 1px solid #cbd1d5; color: var(--portal-ink); background: white; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { border-color: var(--portal-teal); }
+label { font-weight: 600; }
+table { font-size: .9rem; }
+th, td { padding: 12px 16px; border-bottom: 1px solid var(--portal-border); }
+th { background: #f8f9fa; color: var(--portal-muted); font-size: .72rem;
+  text-transform: uppercase; letter-spacing: .06em; }
+tbody tr:nth-child(even) { background: #fafbfc; }
+tbody tr:hover { background: #f0f5f4; }
+.scroll, .data-table { border: 1px solid var(--portal-border); border-radius: 10px; }
+.notice { border-left-color: var(--portal-gold); }
+
+.dashboard-welcome { padding: 24px 28px; margin-bottom: 24px; background: var(--portal-teal);
+  color: white; border-radius: 12px; }
+.dashboard-welcome p:first-child { margin: 0 0 5px; color: #e0bd89; font-size: .72rem;
+  font-weight: 750; letter-spacing: .14em; text-transform: uppercase; }
+.dashboard-welcome h3 { color: white; font-size: 1.6rem; margin: 0 0 5px; }
+.dashboard-welcome p:last-child { margin: 0; color: #e4efee; }
+.dashboard-grid { gap: 16px; margin: 24px 0 32px; }
+.nav-card { display: flex; flex-direction: column; min-height: 170px; margin: 0;
+  padding: 24px; background: white; border: 1px solid var(--portal-border);
+  border-radius: 12px; transition: transform .2s, box-shadow .2s; }
+.nav-card:hover { transform: translateY(-3px); box-shadow: 0 12px 30px #00000012; }
+.nav-card h3 { margin: 0 0 10px; color: var(--portal-gold); font-size: .78rem;
+  font-weight: 750; text-transform: uppercase; letter-spacing: .12em; }
+.nav-card p { flex: 1; color: var(--portal-muted); font-size: .9rem; overflow-wrap: anywhere; }
+.nav-card a { color: var(--portal-teal); font-size: .9rem; font-weight: 700; }
+.app-content > h3 { color: var(--portal-gold); font-size: .8rem;
+  text-transform: uppercase; letter-spacing: .12em; }
+.quick-search { padding: 20px; border: 1px solid var(--portal-border); border-radius: 10px; }
+.quick-search label { flex: 1 1 260px; }
+.quick-search input { width: 100%; max-width: none; }
+.quick-search button { margin: 0; }
+.setup-card, .connection-card, .partner-panel, .portal-summary { border-color: var(--portal-border);
+  border-radius: 12px; background: white; box-shadow: 0 2px 6px #00000006; }
+.setup-card::before, .portal-step::before { background: #e3efed; color: var(--portal-teal); }
+.setup-card a, .connection-card summary, .partner-panel summary, .portal-link,
+.partner-secondary, .partner-jumps a { color: var(--portal-teal); }
+.setup-badge.selected, .portal-badge.connected { background: #e5f3e9; color: #24633d; }
+
+@media (max-width: 640px) {
+  main { padding: 24px 16px 40px; }
+  .app-frame { padding: 16px 16px 0; }
+  .app-content { padding: 20px; }
+  .app-header .utility-navigation form { margin-left: 0; }
+  .app-footer { padding: 24px 16px; }
+  .nav-card { min-height: 0; }
+  .quick-search > * { flex: 1 1 100%; }
+  .quick-search button { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav-card { transition: none; }
+  .nav-card:hover { transform: none; }
+}

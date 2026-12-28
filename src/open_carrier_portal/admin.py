@@ -450,7 +450,9 @@ def create_admin_app(
         nav = (
             '<nav class="utility-navigation" aria-label="Administration">'
             + "".join(
-                f'<a data-action-id="connector.nav.{s}" href="/admin/{s}">'
+                f'<a data-action-id="connector.nav.{s}" href="/admin/{s}"'
+                + (' aria-current="page"' if title == SECTION_LABELS.get(s, s.title()) else '')
+                + '>'
                 f'{escape(SECTION_LABELS.get(s, s.title()))}</a>'
                 for s in PRIMARY_SECTIONS
             )
@@ -720,10 +722,17 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
 .setup-card{{padding-left:3.6rem}}.setup-card::before{{left:.7rem}}
 .setup-card .setup-secondary{{display:block;margin:.6rem 0 0}}
 .portal-step{{gap:.7rem}}main{{margin:1rem auto}}}}
-</style><header class="app-header"><div class="app-frame">
-<a class="app-brand" href="/admin/home">Open Carrier Portal</a>{nav}</div></header>
+</style><link rel="stylesheet" href="/admin/assets/portal.css">
+<header class="app-header"><div class="app-frame">
+<a class="app-brand" href="/admin/home" aria-label="Open Carrier Portal home">
+<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+<path d="M12 12L36 24L12 36M12 12V36"/><circle cx="12" cy="12" r="5"/>
+<circle cx="36" cy="24" r="5"/><circle cx="12" cy="36" r="5"/></svg>
+<span><strong>OCP</strong><small>Open Carrier Portal</small></span></a>
+{nav}</div></header>
 <main>{session_ui}<section class="app-content"><h2>{escape(title)}</h2>{content}</section>
-</main></html>""",
+</main><footer class="app-footer"><div>Open Carrier Portal</div>
+<span>Your network. Your instance. Direct partner connections.</span></footer></html>""",
             status_code=status,
             headers={
                 "Cache-Control": "no-store",
@@ -2761,6 +2770,14 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
     async def circuits_styles():
         return Response(
             Path(__file__).with_name("circuits.css").read_bytes(),
+            media_type="text/css",
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
+
+    @app.get("/admin/assets/portal.css", include_in_schema=False)
+    async def portal_styles():
+        return Response(
+            Path(__file__).with_name("portal.css").read_bytes(),
             media_type="text/css",
             headers={"X-Content-Type-Options": "nosniff"},
         )
