@@ -61,14 +61,18 @@ def test_build_and_edit_complete_local_inventory(tmp_path: Path) -> None:
             bandwidth="10 Gbps",
         ),
     )
+    order = managed.save(
+        "service_orders",
+        values("service_orders", company_id=company, service_id=service),
+    )
     circuit = managed.save(
         "circuits",
         values(
             "circuits",
             name="QCIX-1",
+            service_order_id=order,
             port_a_id=port_a,
             port_z_id=port_z,
-            billing_company_id=company,
             service_id=service,
         ),
     )
@@ -78,9 +82,9 @@ def test_build_and_edit_complete_local_inventory(tmp_path: Path) -> None:
         values(
             "circuits",
             name="QCIX-1 updated",
+            service_order_id=order,
             port_a_id=port_z,
             port_z_id=port_a,
-            billing_company_id=company,
             service_id=service,
         ),
         circuit,
@@ -89,6 +93,63 @@ def test_build_and_edit_complete_local_inventory(tmp_path: Path) -> None:
     assert managed.record("locations", site)["address1"] == "Downtown"
     assert "QCIX-1 updated" in managed.page("circuits", "csrf")
     assert "Ordered route" in managed.page("circuits", "csrf", circuit)
+    assert "QCIX-1 updated" in managed.page("service_orders", "csrf", order)
+
+
+def test_order_can_create_circuit_before_endpoints_are_known(tmp_path: Path) -> None:
+    managed = inventory(tmp_path)
+    company = managed.save("companies", values("companies", name="QCIX"))
+    order = managed.save(
+        "service_orders",
+        values("service_orders", company_id=company, description="New cross connect"),
+    )
+    circuit = managed.save(
+        "circuits",
+        values("circuits", name="QCIX-NEW", service_order_id=order),
+    )
+    record = managed.record("circuits", circuit)
+    assert record["port_a_id"] == record["port_z_id"] == ""
+    assert record["billing_company_id"] == company
+    assert record["service_order_id"] == order
+    assert "To be assigned" in managed.page("circuits", "csrf", circuit)
+    assert "Create circuit for this order" in managed.page("service_orders", "csrf", order)
+    assert f'value="{order}" selected' in managed.page("circuits", "csrf", order_id=order)
+    with pytest.raises(ValueError, match="existing service order"):
+        managed.save("circuits", values("circuits", name="Orphan", service_order_id="missing"))
+
+
+def test_existing_endpoint_schema_upgrades_without_losing_circuits(tmp_path: Path) -> None:
+    managed = inventory(tmp_path)
+    company = managed.save("companies", values("companies", name="QCIX"))
+    order = managed.save("service_orders", values("service_orders", company_id=company))
+    site = managed.save("locations", values("locations", address1="Downtown"))
+    rack = managed.save("racks", values("racks", name="Core", location_id=site))
+    device = managed.save("devices", values("devices", name="Router", rack_id=rack))
+    a = managed.save("ports", values("ports", name="A", device_id=device))
+    z = managed.save("ports", values("ports", name="Z", device_id=device))
+    circuit = managed.save(
+        "circuits",
+        values("circuits", name="Legacy", service_order_id=order, port_a_id=a, port_z_id=z),
+    )
+    with sqlite3.connect(managed.path) as db:
+        db.execute("PRAGMA foreign_keys=OFF")
+        db.execute(
+            "CREATE TABLE circuit_layouts_upgrade (source_id TEXT PRIMARY KEY, "
+            "port_a_id TEXT NOT NULL REFERENCES ports(source_id), "
+            "port_z_id TEXT NOT NULL REFERENCES ports(source_id), name TEXT)"
+        )
+        db.execute(
+            "INSERT INTO circuit_layouts_upgrade "
+            "SELECT source_id,port_a_id,port_z_id,name FROM circuit_layouts"
+        )
+        db.execute("DROP TABLE circuit_layouts")
+        db.execute("ALTER TABLE circuit_layouts_upgrade RENAME TO circuit_layouts")
+    reopened = inventory(tmp_path)
+    assert reopened.record("circuits", circuit)["port_a_id"] == a
+    with sqlite3.connect(reopened.path) as db:
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        columns = {row[1]: row[3] for row in db.execute("PRAGMA table_info(circuit_layouts)")}
+        assert columns["port_a_id"] == columns["port_z_id"] == 0
 
 
 def test_circuit_route_uses_ordered_existing_ports(tmp_path: Path) -> None:
@@ -96,6 +157,8 @@ def test_circuit_route_uses_ordered_existing_ports(tmp_path: Path) -> None:
     site = managed.save("locations", values("locations", address1="Downtown"))
     rack = managed.save("racks", values("racks", name="Core", location_id=site))
     device = managed.save("devices", values("devices", name="Router", rack_id=rack))
+    company = managed.save("companies", values("companies", name="QCIX"))
+    order = managed.save("service_orders", values("service_orders", company_id=company))
     ports = [
         managed.save("ports", values("ports", name=f"et-0/0/{i}", device_id=device))
         for i in range(4)
@@ -105,6 +168,7 @@ def test_circuit_route_uses_ordered_existing_ports(tmp_path: Path) -> None:
         values(
             "circuits",
             name="QCIX-2",
+            service_order_id=order,
             port_a_id=ports[0],
             port_z_id=ports[3],
         ),
@@ -125,6 +189,8 @@ def test_circuit_route_uses_ordered_existing_ports(tmp_path: Path) -> None:
 
 def test_rejects_missing_references_and_unmanaged_database(tmp_path: Path) -> None:
     managed = inventory(tmp_path)
+    company = managed.save("companies", values("companies", name="QCIX"))
+    order = managed.save("service_orders", values("service_orders", company_id=company))
     with pytest.raises(ValueError, match="Choose records"):
         managed.save("racks", values("racks", name="Rack A", location_id="unknown"))
     with pytest.raises(ValueError, match="Unknown inventory type"):
@@ -135,6 +201,7 @@ def test_rejects_missing_references_and_unmanaged_database(tmp_path: Path) -> No
             values(
                 "circuits",
                 name="Invalid",
+                service_order_id=order,
                 port_a_id="same",
                 port_z_id="same",
             ),
@@ -240,3 +307,32 @@ def test_platform_mode_is_opt_in_and_admin_forms_create_sites(tmp_path: Path) ->
         assert saved.status_code == 303
         assert "QCIX Downtown" in browser.get("/admin/manage").text
         assert len(managed.rows("locations")) == 1
+        assert browser.get("/admin/orders").status_code == 200
+        company = managed.save("companies", values("companies", name="QCIX"))
+        created_order = browser.post(
+            "/admin/platform-save",
+            data={
+                "csrf": csrf,
+                "resource": "service_orders",
+                "record_id": "",
+                **values("service_orders", company_id=company, description="New link"),
+            },
+            follow_redirects=False,
+        )
+        assert created_order.status_code == 303
+        assert created_order.headers["location"].startswith("/admin/orders?id=")
+        order_id = created_order.headers["location"].split("id=", 1)[1]
+        order_page = browser.get(created_order.headers["location"])
+        assert "Create circuit for this order" in order_page.text
+        created_circuit = browser.post(
+            "/admin/platform-save",
+            data={
+                "csrf": csrf,
+                "resource": "circuits",
+                "record_id": "",
+                **values("circuits", name="QCIX-LINK", service_order_id=order_id),
+            },
+            follow_redirects=False,
+        )
+        assert created_circuit.status_code == 303
+        assert "To be assigned" in browser.get(created_circuit.headers["location"]).text

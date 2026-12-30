@@ -109,6 +109,7 @@ SECTIONS = (
     "setup",
     "circuits",
     "inventory",
+    "orders",
     "manage",
     "shared",
     "identity",
@@ -123,6 +124,7 @@ SECTIONS = (
 SECTION_LABELS = {
     "circuits": "Our Circuits",
     "inventory": "Inventory",
+    "orders": "Service Orders",
     "manage": "Manage Inventory",
     "shared": "Shared With Us",
     "portal": "Carrier Portal",
@@ -131,7 +133,7 @@ SECTION_LABELS = {
 }
 SETUP_SECTIONS = ("identity", "sources", "mapping")
 PRIMARY_SECTIONS = (
-    "home", "circuits", "inventory", "manage", "shared", "remote", "setup", "logs", "account",
+    "home", "circuits", "inventory", "orders", "manage", "shared", "remote", "setup", "logs", "account",
 )
 HOSTED_SECTIONS = {"portal", "partners"}
 HOSTED_ACTIONS = {
@@ -471,7 +473,7 @@ def create_admin_app(
                 + '>'
                 f'{escape(SECTION_LABELS.get(s, s.title()))}</a>'
                 for s in PRIMARY_SECTIONS
-                if s != "manage" or platform_enabled()
+                if s not in {"manage", "orders"} or platform_enabled()
             )
             + form("logout", csrf, "", "Sign out")
             + "</nav>"
@@ -1214,6 +1216,9 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                 cards += ((
                     "Manage Inventory", "Create and edit your own sites, racks, devices, ports, "
                     "companies, services, and circuits.", "/admin/manage",
+                ), (
+                    "Service Orders", "Create customer orders and their circuits.",
+                    "/admin/orders",
                 ),)
             company = escape(identity.organization_name) if identity and identity.enabled else ""
             return (
@@ -2861,7 +2866,7 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
             )
         request.state.admin_activity = request.cookies["ocp_admin"]
         request.scope["interaction_page"] = f"admin/{section}"
-        if section == "manage":
+        if section in {"manage", "orders"}:
             if not platform_enabled():
                 return page(
                     "Not found", "<p>Inventory management is disabled.</p>", session["csrf"],
@@ -2870,17 +2875,22 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
             try:
                 content = await run_in_threadpool(
                     lambda: managed_inventory().page(
-                        request.query_params.get("resource", "locations"),
+                        request.query_params.get(
+                            "resource", "service_orders" if section == "orders" else "locations"
+                        ),
                         session["csrf"], request.query_params.get("id", ""),
+                        request.query_params.get("order_id", ""),
                     )
                 )
             except ValueError as exc:
                 return page(
-                    "Manage Inventory", f'<p role="alert">{escape(exc)}</p>', session["csrf"],
+                    "Service Orders" if section == "orders" else "Manage Inventory",
+                    f'<p role="alert">{escape(exc)}</p>', session["csrf"],
                     status=400, username=session["username"],
                 )
             return page(
-                "Manage Inventory", content, session["csrf"],
+                "Service Orders" if section == "orders" else "Manage Inventory",
+                content, session["csrf"],
                 username=session["username"],
             )
         if section in {"inventory", "shared", "circuits"}:
@@ -3291,7 +3301,12 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                 )
                 store.audit(session["username"], "platform.inventory.saved")
                 return RedirectResponse(
-                    "/admin/manage?" + urlencode({"resource": resource, "id": saved_id}),
+                    ("/admin/orders?" if resource == "service_orders" else "/admin/manage?")
+                    + urlencode(
+                        {"id": saved_id}
+                        if resource == "service_orders"
+                        else {"resource": resource, "id": saved_id}
+                    ),
                     status_code=303,
                 )
             if action == "platform-route":

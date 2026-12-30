@@ -6,6 +6,7 @@ import sqlite3
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import date
 from html import escape
 from pathlib import Path
 from urllib.parse import urlencode
@@ -49,11 +50,20 @@ FIELDS: dict[str, tuple[tuple[str, str, str | None], ...]] = {
         ("type", "Service type", None),
         ("bandwidth", "Bandwidth", None),
     ),
+    "service_orders": (
+        ("company_id", "Customer company", "companies"),
+        ("service_id", "Service", "services"),
+        ("description", "Description", None),
+        ("note", "Internal note", None),
+        ("open_date", "Open date", None),
+        ("projected_delivery", "Projected delivery", None),
+        ("status", "Status", None),
+    ),
     "circuits": (
         ("name", "Circuit name", None),
+        ("service_order_id", "Service order", "service_orders"),
         ("port_a_id", "A-end port", "ports"),
         ("port_z_id", "Z-end port", "ports"),
-        ("billing_company_id", "Billing company", "companies"),
         ("service_id", "Service", "services"),
         ("description", "Description", None),
     ),
@@ -65,6 +75,7 @@ LABELS = {
     "devices": "Devices",
     "ports": "Ports",
     "services": "Services",
+    "service_orders": "Service Orders",
     "circuits": "Circuits",
 }
 SINGULAR = {
@@ -74,6 +85,7 @@ SINGULAR = {
     "devices": "device",
     "ports": "port",
     "services": "service",
+    "service_orders": "service order",
     "circuits": "circuit",
 }
 REQUIRED = {
@@ -83,7 +95,8 @@ REQUIRED = {
     "devices": {"name", "rack_id"},
     "ports": {"name", "device_id"},
     "services": {"name", "type", "bandwidth"},
-    "circuits": {"name", "port_a_id", "port_z_id"},
+    "service_orders": {"company_id"},
+    "circuits": {"name", "service_order_id"},
 }
 
 
@@ -98,6 +111,7 @@ class ManagedInventory:
             self.path = original.resolve(strict=True)
             if not self.path.is_file():
                 raise ValueError("Managed inventory must be a regular local database file")
+            self._upgrade_schema()
             with self.connect() as db:
                 version = db.execute("SELECT schema_version FROM ocp_managed_inventory").fetchone()
                 if version is None or version[0] != 1:
@@ -129,6 +143,49 @@ class ManagedInventory:
         except (OSError, sqlite3.Error) as exc:
             raise ValueError("This database is not an OCP-managed inventory") from exc
 
+    def _upgrade_schema(self) -> None:
+        with sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True) as db:
+            db.row_factory = sqlite3.Row
+            marker = db.execute("SELECT schema_version FROM ocp_managed_inventory").fetchone()
+            if marker is None or marker[0] != 1:
+                raise ValueError("This database is not an OCP-managed inventory")
+            columns = {row["name"]: row for row in db.execute("PRAGMA table_info(circuit_layouts)")}
+            if not {"source_id", "port_a_id", "port_z_id", "name"} <= columns.keys():
+                raise ValueError("Managed inventory schema is incomplete")
+            if columns["port_a_id"]["notnull"] or columns["port_z_id"]["notnull"]:
+                db.execute("PRAGMA foreign_keys = OFF")
+                with db:
+                    db.execute(
+                        "CREATE TABLE circuit_layouts_upgrade ("
+                        "source_id TEXT PRIMARY KEY, port_a_id TEXT REFERENCES ports(source_id), "
+                        "port_z_id TEXT REFERENCES ports(source_id), name TEXT)"
+                    )
+                    db.execute(
+                        "INSERT INTO circuit_layouts_upgrade "
+                        "SELECT source_id,port_a_id,port_z_id,name FROM circuit_layouts"
+                    )
+                    db.execute("DROP TABLE circuit_layouts")
+                    db.execute("ALTER TABLE circuit_layouts_upgrade RENAME TO circuit_layouts")
+                    if db.execute("PRAGMA foreign_key_check").fetchone():
+                        raise ValueError("Managed inventory has broken references")
+            db.execute("PRAGMA foreign_keys = ON")
+            with db:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS service_orders ("
+                    "source_id TEXT PRIMARY KEY, order_number INTEGER NOT NULL UNIQUE, "
+                    "company_id TEXT NOT NULL REFERENCES companies(source_id), "
+                    "service_id TEXT REFERENCES services(source_id), description TEXT, note TEXT, "
+                    "open_date TEXT NOT NULL, projected_delivery TEXT, "
+                    "status TEXT NOT NULL DEFAULT 'Open' "
+                    "CHECK (status IN ('Open','Delivered','Closed','Cancelled')))"
+                )
+                circuit_columns = {row["name"] for row in db.execute("PRAGMA table_info(circuits)")}
+                if "service_order_id" not in circuit_columns:
+                    db.execute(
+                        "ALTER TABLE circuits ADD COLUMN service_order_id TEXT "
+                        "REFERENCES service_orders(source_id)"
+                    )
+
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=10)
@@ -143,6 +200,13 @@ class ManagedInventory:
     def rows(self, resource: str) -> list[sqlite3.Row]:
         self._resource(resource)
         with self.connect() as db:
+            if resource == "service_orders":
+                return db.execute(
+                    "SELECT so.source_id, 'SO-' || so.order_number || ' / ' || "
+                    "co.name || ' / ' || COALESCE(so.description, '') AS name "
+                    "FROM service_orders so JOIN companies co ON co.source_id=so.company_id "
+                    "ORDER BY so.order_number DESC LIMIT 200"
+                ).fetchall()
             if resource == "ports":
                 return db.execute(
                     "SELECT p.source_id, d.name || ' / ' || p.name AS name "
@@ -197,19 +261,49 @@ class ManagedInventory:
             raise ValueError("Inventory fields must be 500 characters or fewer")
         if any(not cleaned[key] for key in REQUIRED[resource]):
             raise ValueError("Complete the required inventory fields")
-        if resource == "circuits" and cleaned["port_a_id"] == cleaned["port_z_id"]:
+        if (
+            resource == "circuits"
+            and cleaned["port_a_id"]
+            and cleaned["port_a_id"] == cleaned["port_z_id"]
+        ):
             raise ValueError("A-end and Z-end ports must differ")
         identifier = record_id or str(uuid.uuid4())
         columns = [name for name in cleaned if name not in {"port_a_id", "port_z_id"}]
         try:
             with self.connect() as db:
+                if resource == "service_orders":
+                    cleaned["open_date"] = cleaned["open_date"] or date.today().isoformat()
+                    cleaned["status"] = cleaned["status"] or "Open"
+                    if cleaned["status"] not in {"Open", "Delivered", "Closed", "Cancelled"}:
+                        raise ValueError("Choose a valid service order status")
+                    for field in ("open_date", "projected_delivery"):
+                        if cleaned[field]:
+                            try:
+                                date.fromisoformat(cleaned[field])
+                            except ValueError as exc:
+                                raise ValueError(
+                                    f"Enter a valid {field.replace('_', ' ')}"
+                                ) from exc
+                if resource == "circuits":
+                    order = db.execute(
+                        "SELECT company_id,service_id FROM service_orders WHERE source_id=?",
+                        (cleaned["service_order_id"],),
+                    ).fetchone()
+                    if order is None:
+                        raise ValueError("Choose an existing service order")
+                    cleaned["billing_company_id"] = order["company_id"]
+                    if not cleaned["service_id"]:
+                        cleaned["service_id"] = order["service_id"] or ""
+                    columns.append("billing_company_id")
                 if record_id:
                     old = self.record(resource, record_id)
                     if resource == "circuits":
                         middle_ports = {
-                            row[0] for row in db.execute(
+                            row[0]
+                            for row in db.execute(
                                 "SELECT item_source_id FROM circuit_layout_items "
-                                "WHERE circuit_layout_id=?", (old["circuit_layout_id"],)
+                                "WHERE circuit_layout_id=?",
+                                (old["circuit_layout_id"],),
                             )
                         }
                         if {cleaned["port_a_id"], cleaned["port_z_id"]} & middle_ports:
@@ -218,7 +312,11 @@ class ManagedInventory:
                             )
                         db.execute(
                             "UPDATE circuit_layouts SET port_a_id=?, port_z_id=? WHERE source_id=?",
-                            (cleaned["port_a_id"], cleaned["port_z_id"], old["circuit_layout_id"]),
+                            (
+                                cleaned["port_a_id"] or None,
+                                cleaned["port_z_id"] or None,
+                                old["circuit_layout_id"],
+                            ),
                         )
                     db.execute(
                         f"UPDATE {resource} SET "
@@ -227,12 +325,21 @@ class ManagedInventory:
                         (*[cleaned[column] or None for column in columns], record_id),
                     )
                 else:
+                    if resource == "service_orders":
+                        cleaned["order_number"] = db.execute(
+                            "SELECT COALESCE(MAX(order_number),0)+1 FROM service_orders"
+                        ).fetchone()[0]
+                        columns.append("order_number")
                     if resource == "circuits":
                         layout_id = str(uuid.uuid4())
                         db.execute(
                             "INSERT INTO circuit_layouts "
                             "(source_id, port_a_id, port_z_id) VALUES (?, ?, ?)",
-                            (layout_id, cleaned["port_a_id"], cleaned["port_z_id"]),
+                            (
+                                layout_id,
+                                cleaned["port_a_id"] or None,
+                                cleaned["port_z_id"] or None,
+                            ),
                         )
                         cleaned["circuit_layout_id"] = layout_id
                         columns.append("circuit_layout_id")
@@ -314,13 +421,24 @@ class ManagedInventory:
                     (position, identifier),
                 )
 
-    def page(self, resource: str, csrf: str, record_id: str = "") -> str:
+    def page(self, resource: str, csrf: str, record_id: str = "", order_id: str = "") -> str:
         self._resource(resource)
         current = self.record(resource, record_id) if record_id else {}
+        if resource == "circuits" and not record_id and order_id:
+            order = self.record("service_orders", order_id)
+            current = {
+                "service_order_id": order_id,
+                "service_id": order["service_id"],
+            }
+        base = "/admin/orders" if resource == "service_orders" else "/admin/manage"
+
+        def tab_url(kind: str) -> str:
+            return "/admin/orders" if kind == "service_orders" else f"/admin/manage?resource={kind}"
+
         tabs = (
             '<nav class="inventory-tabs" aria-label="Manage inventory">'
             + "".join(
-                f'<a href="/admin/manage?resource={kind}"'
+                f'<a href="{tab_url(kind)}"'
                 + (' aria-current="page"' if kind == resource else "")
                 + f">{label}</a>"
                 for kind, label in LABELS.items()
@@ -330,8 +448,14 @@ class ManagedInventory:
         items = self.rows(resource)
         listing = (
             "".join(
-                '<tr><td><a href="/admin/manage?'
-                + escape(urlencode({"resource": resource, "id": row["source_id"]}))
+                f'<tr><td><a href="{base}?'
+                + escape(
+                    urlencode(
+                        {"id": row["source_id"]}
+                        if resource == "service_orders"
+                        else {"resource": resource, "id": row["source_id"]}
+                    )
+                )
                 + '">'
                 + escape(row["name"])
                 + "</a></td></tr>"
@@ -356,14 +480,29 @@ class ManagedInventory:
                 )
                 inputs += options + "</select></label>"
             else:
-                input_type = "text"
-                if name == "management_ip":
-                    input_type = "text"
-                inputs += (
-                    f'<label class="managed-field">{escape(label)}'
-                    f'<input type="{input_type}" name="{name}" value="{value}" '
-                    f'maxlength="500"{required}></label>'
-                )
+                if resource == "service_orders" and name == "status":
+                    choices = "".join(
+                        f'<option value="{status}"'
+                        + (" selected" if (current.get(name) or "Open") == status else "")
+                        + f">{status}</option>"
+                        for status in ("Open", "Delivered", "Closed", "Cancelled")
+                    )
+                    inputs += (
+                        f'<label class="managed-field">{escape(label)}'
+                        f'<select name="{name}">{choices}</select></label>'
+                    )
+                else:
+                    input_type = (
+                        "date"
+                        if resource == "service_orders"
+                        and name in {"open_date", "projected_delivery"}
+                        else "text"
+                    )
+                    inputs += (
+                        f'<label class="managed-field">{escape(label)}'
+                        f'<input type="{input_type}" name="{name}" value="{value}" '
+                        f'maxlength="500"{required}></label>'
+                    )
         guidance = {
             "companies": "Add the organizations that own equipment or receive service.",
             "locations": "Create the physical sites where your racks and devices live.",
@@ -371,11 +510,38 @@ class ManagedInventory:
             "devices": "Assign each device to a rack before adding its ports.",
             "ports": "Use the interface name shown on the device, such as xe-0/0/0.",
             "services": "Define the product and bandwidth used by circuits.",
+            "service_orders": (
+                "Start with the customer and service. Create circuits from the saved order."
+            ),
             "circuits": (
-                "Set the A and Z endpoints, then add intermediate ports to the ordered route."
+                "Choose a service order and save the circuit. Assign endpoint ports when known."
             ),
         }[resource]
         route_html = ""
+        if resource == "service_orders" and record_id:
+            with self.connect() as db:
+                linked = db.execute(
+                    "SELECT source_id,name FROM circuits WHERE service_order_id=? ORDER BY name",
+                    (record_id,),
+                ).fetchall()
+            links = (
+                "".join(
+                    '<li><a href="/admin/manage?'
+                    + escape(urlencode({"resource": "circuits", "id": row["source_id"]}))
+                    + '">'
+                    + escape(row["name"])
+                    + "</a></li>"
+                    for row in linked
+                )
+                or "<li>No circuits on this order yet.</li>"
+            )
+            route_html = (
+                '<section class="managed-route"><p class="managed-eyebrow">Fulfillment</p>'
+                f"<h3>SO-{escape(current['order_number'])} circuits</h3>"
+                f'<ul>{links}</ul><a class="managed-create-link" href="/admin/manage?'
+                + escape(urlencode({"resource": "circuits", "order_id": record_id}))
+                + '">+ Create circuit for this order</a></section>'
+            )
         if resource == "circuits" and record_id:
             steps = self.route(record_id)
 
@@ -387,7 +553,7 @@ class ManagedInventory:
                 )
 
             ports = {row["source_id"]: row["name"] for row in self.rows("ports")}
-            route_html = step("A end", ports.get(current["port_a_id"], current["port_a_id"]))
+            route_html = step("A end", ports.get(current["port_a_id"], "To be assigned"))
             for index, item in enumerate(steps):
                 controls = "".join(
                     '<form method="post" action="/admin/platform-route">'
@@ -407,7 +573,7 @@ class ManagedInventory:
                     f"{item['site']} / {item['device']} / {item['port']}",
                     controls,
                 )
-            route_html += step("Z end", ports.get(current["port_z_id"], current["port_z_id"]))
+            route_html += step("Z end", ports.get(current["port_z_id"], "To be assigned"))
             options = '<option value="">Choose an intermediate port</option>' + "".join(
                 f'<option value="{escape(row["source_id"])}">{escape(row["name"])}</option>'
                 for row in self.rows("ports")
@@ -433,8 +599,8 @@ class ManagedInventory:
             + tabs
             + '<div class="managed-grid"><section class="managed-list">'
             + f'<div class="managed-section-head"><h3>{escape(LABELS[resource])}</h3>'
-            f'<a href="/admin/manage?resource={resource}">'
-            f'+ New {escape(SINGULAR[resource])}</a></div>'
+            f'<a href="{base}{"" if resource == "service_orders" else "?resource=" + resource}">'
+            f"+ New {escape(SINGULAR[resource])}</a></div>"
             '<div class="scroll"><table><thead><tr>'
             "<th>Name</th></tr></thead><tbody>"
             + listing
@@ -450,7 +616,7 @@ class ManagedInventory:
             + inputs
             + "</div>"
             f'<button type="submit">'
-            f'{"Save changes" if record_id else "Create " + SINGULAR[resource]}</button>'
+            f"{'Save changes' if record_id else 'Create ' + SINGULAR[resource]}</button>"
             "</form></section></div>" + route_html
         )
 

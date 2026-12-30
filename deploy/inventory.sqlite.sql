@@ -57,8 +57,8 @@ CREATE TABLE IF NOT EXISTS ports (
 
 CREATE TABLE IF NOT EXISTS circuit_layouts (
     source_id TEXT PRIMARY KEY,
-    port_a_id TEXT NOT NULL REFERENCES ports(source_id),
-    port_z_id TEXT NOT NULL REFERENCES ports(source_id),
+    port_a_id TEXT REFERENCES ports(source_id),
+    port_z_id TEXT REFERENCES ports(source_id),
     name TEXT
 );
 
@@ -69,12 +69,26 @@ CREATE TABLE IF NOT EXISTS services (
     bandwidth TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS service_orders (
+    source_id TEXT PRIMARY KEY,
+    order_number INTEGER NOT NULL UNIQUE,
+    company_id TEXT NOT NULL REFERENCES companies(source_id),
+    service_id TEXT REFERENCES services(source_id),
+    description TEXT,
+    note TEXT,
+    open_date TEXT NOT NULL,
+    projected_delivery TEXT,
+    status TEXT NOT NULL DEFAULT 'Open'
+        CHECK (status IN ('Open', 'Delivered', 'Closed', 'Cancelled'))
+);
+
 CREATE TABLE IF NOT EXISTS circuits (
     source_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     circuit_layout_id TEXT NOT NULL REFERENCES circuit_layouts(source_id),
     billing_company_id TEXT REFERENCES companies(source_id),
     service_id TEXT REFERENCES services(source_id),
+    service_order_id TEXT REFERENCES service_orders(source_id),
     description TEXT
 );
 
