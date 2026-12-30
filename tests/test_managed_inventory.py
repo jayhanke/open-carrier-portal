@@ -187,6 +187,20 @@ def test_circuit_route_uses_ordered_existing_ports(tmp_path: Path) -> None:
     assert [step["item_source_id"] for step in managed.route(circuit)] == [ports[2]]
 
 
+def test_manage_ports_shows_records_beyond_first_200(tmp_path: Path) -> None:
+    managed = inventory(tmp_path)
+    site = managed.save("locations", values("locations", address1="Downtown"))
+    rack = managed.save("racks", values("racks", name="Core", location_id=site))
+    device = managed.save("devices", values("devices", name="Router", rack_id=rack))
+    with managed.connect() as db:
+        db.executemany(
+            "INSERT INTO ports(source_id,name,device_id) VALUES (?,?,?)",
+            [(f"port-{number}", f"Port {number:03}", device) for number in range(205)],
+        )
+    assert len(managed.rows("ports")) == 205
+    assert "Port 204" in managed.page("ports", "csrf")
+
+
 def test_rejects_missing_references_and_unmanaged_database(tmp_path: Path) -> None:
     managed = inventory(tmp_path)
     company = managed.save("companies", values("companies", name="QCIX"))

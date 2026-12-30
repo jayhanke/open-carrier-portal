@@ -205,27 +205,27 @@ class ManagedInventory:
                     "SELECT so.source_id, 'SO-' || so.order_number || ' / ' || "
                     "co.name || ' / ' || COALESCE(so.description, '') AS name "
                     "FROM service_orders so JOIN companies co ON co.source_id=so.company_id "
-                    "ORDER BY so.order_number DESC LIMIT 200"
+                    "ORDER BY so.order_number DESC"
                 ).fetchall()
             if resource == "ports":
                 return db.execute(
                     "SELECT p.source_id, d.name || ' / ' || p.name AS name "
                     "FROM ports p JOIN devices d ON d.source_id=p.device_id "
-                    "ORDER BY d.name, p.name LIMIT 200"
+                    "ORDER BY d.name, p.name"
                 ).fetchall()
             if resource == "devices":
                 return db.execute(
                     "SELECT d.source_id, l.address1 || ' / ' || d.name AS name "
                     "FROM devices d JOIN racks r ON r.source_id=d.rack_id "
                     "JOIN locations l ON l.source_id=r.location_id "
-                    "ORDER BY l.address1, d.name LIMIT 200"
+                    "ORDER BY l.address1, d.name"
                 ).fetchall()
             if resource == "locations":
                 return db.execute(
-                    "SELECT source_id, address1 AS name FROM locations ORDER BY address1 LIMIT 200"
+                    "SELECT source_id, address1 AS name FROM locations ORDER BY address1"
                 ).fetchall()
             return db.execute(
-                f"SELECT source_id, name FROM {resource} ORDER BY name LIMIT 200"
+                f"SELECT source_id, name FROM {resource} ORDER BY name"
             ).fetchall()
 
     def record(self, resource: str, record_id: str) -> dict[str, str]:
