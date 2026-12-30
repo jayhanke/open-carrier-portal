@@ -3294,6 +3294,23 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                     "/admin/manage?" + urlencode({"resource": resource, "id": saved_id}),
                     status_code=303,
                 )
+            if action == "platform-route":
+                if not platform_enabled():
+                    return Response("Inventory management is disabled.", status_code=404)
+                circuit_id = text(data, "circuit_id")
+                route_action = text(data, "action")
+                port_id = text(data, "port_id", required=False)
+                item_id = text(data, "item_id", required=False)
+                await run_in_threadpool(
+                    lambda: managed_inventory().route_action(
+                        circuit_id, route_action, port_id, item_id
+                    )
+                )
+                store.audit(session["username"], "platform.circuit.route.updated")
+                return RedirectResponse(
+                    "/admin/manage?" + urlencode({"resource": "circuits", "id": circuit_id}),
+                    status_code=303,
+                )
             content = await run_in_threadpool(execute, action, data, session["username"])
             store.audit(session["username"], action + ".success")
             log_event(

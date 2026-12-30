@@ -78,6 +78,18 @@ CREATE TABLE IF NOT EXISTS circuits (
     description TEXT
 );
 
+CREATE TABLE IF NOT EXISTS circuit_layout_items (
+    source_id TEXT PRIMARY KEY,
+    circuit_layout_id TEXT NOT NULL REFERENCES circuit_layouts(source_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    item_type TEXT NOT NULL CHECK (item_type IN ('Port')),
+    item_source_id TEXT NOT NULL REFERENCES ports(source_id),
+    UNIQUE (circuit_layout_id, position)
+);
+
+CREATE INDEX IF NOT EXISTS idx_layout_items_layout
+    ON circuit_layout_items(circuit_layout_id, position);
+
 CREATE INDEX IF NOT EXISTS idx_racks_location ON racks(location_id);
 CREATE INDEX IF NOT EXISTS idx_devices_rack ON devices(rack_id);
 CREATE INDEX IF NOT EXISTS idx_ports_device ON ports(device_id);
