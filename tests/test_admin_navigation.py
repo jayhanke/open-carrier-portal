@@ -52,7 +52,10 @@ def test_utility_navigation_is_above_setup_and_visits_do_not_complete_steps(admi
         _, after = navigation(browser)
         assert all(not completed(after, section) for section in sections)
         page = browser.get("/admin/setup").text
-        assert page.index(utility) < page.index('class="setup-navigation"')
+        setup_utility = re.search(
+            r'<nav class="utility-navigation".*?</nav>', page, re.DOTALL
+        ).group()
+        assert page.index(setup_utility) < page.index('class="setup-navigation"')
         assert 'href="/admin/diagnostics"' not in page
         assert "Checks show configured setup, not live service health" in page
 

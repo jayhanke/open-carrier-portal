@@ -1,0 +1,84 @@
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS ocp_managed_inventory (
+    schema_version INTEGER PRIMARY KEY CHECK (schema_version = 1)
+);
+INSERT OR IGNORE INTO ocp_managed_inventory (schema_version) VALUES (1);
+
+CREATE TABLE IF NOT EXISTS companies (
+    source_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS locations (
+    source_id TEXT PRIMARY KEY,
+    address1 TEXT,
+    address2 TEXT,
+    city TEXT,
+    state TEXT,
+    postal_code TEXT,
+    latitude REAL,
+    longitude REAL,
+    floor TEXT,
+    suite TEXT
+);
+
+CREATE TABLE IF NOT EXISTS racks (
+    source_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    location_id TEXT NOT NULL REFERENCES locations(source_id),
+    company_id TEXT REFERENCES companies(source_id),
+    site_code TEXT
+);
+
+CREATE TABLE IF NOT EXISTS devices (
+    source_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    rack_id TEXT NOT NULL REFERENCES racks(source_id),
+    company_id TEXT REFERENCES companies(source_id),
+    type TEXT,
+    observium_id TEXT,
+    management_ip TEXT
+);
+
+CREATE TABLE IF NOT EXISTS ports (
+    source_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    device_id TEXT NOT NULL REFERENCES devices(source_id),
+    owner_company_id TEXT REFERENCES companies(source_id),
+    connector_type TEXT,
+    observium_id TEXT,
+    nni INTEGER,
+    parent_port_id TEXT REFERENCES ports(source_id),
+    vlan TEXT,
+    card_type_id TEXT,
+    ip_address TEXT
+);
+
+CREATE TABLE IF NOT EXISTS circuit_layouts (
+    source_id TEXT PRIMARY KEY,
+    port_a_id TEXT NOT NULL REFERENCES ports(source_id),
+    port_z_id TEXT NOT NULL REFERENCES ports(source_id),
+    name TEXT
+);
+
+CREATE TABLE IF NOT EXISTS services (
+    source_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    bandwidth TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS circuits (
+    source_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    circuit_layout_id TEXT NOT NULL REFERENCES circuit_layouts(source_id),
+    billing_company_id TEXT REFERENCES companies(source_id),
+    service_id TEXT REFERENCES services(source_id),
+    description TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_racks_location ON racks(location_id);
+CREATE INDEX IF NOT EXISTS idx_devices_rack ON devices(rack_id);
+CREATE INDEX IF NOT EXISTS idx_ports_device ON ports(device_id);
+CREATE INDEX IF NOT EXISTS idx_circuits_layout ON circuits(circuit_layout_id);

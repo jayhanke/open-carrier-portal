@@ -64,6 +64,8 @@ from open_carrier_portal.local_inventory import (
     inventory_status,
     local_inventory,
 )
+from open_carrier_portal.managed_inventory import FIELDS as MANAGED_FIELDS
+from open_carrier_portal.managed_inventory import ManagedInventory
 from open_carrier_portal.models import ConnectorIdentity
 from open_carrier_portal.owner_access import approve_owner_source
 from open_carrier_portal.peer_browser import (
@@ -107,6 +109,7 @@ SECTIONS = (
     "setup",
     "circuits",
     "inventory",
+    "manage",
     "shared",
     "identity",
     "portal",
@@ -120,13 +123,16 @@ SECTIONS = (
 SECTION_LABELS = {
     "circuits": "Our Circuits",
     "inventory": "Inventory",
+    "manage": "Manage Inventory",
     "shared": "Shared With Us",
     "portal": "Carrier Portal",
     "sources": "Connections",
     "remote": "Partner Connections",
 }
 SETUP_SECTIONS = ("identity", "sources", "mapping")
-PRIMARY_SECTIONS = ("home", "circuits", "inventory", "shared", "remote", "setup", "logs", "account")
+PRIMARY_SECTIONS = (
+    "home", "circuits", "inventory", "manage", "shared", "remote", "setup", "logs", "account",
+)
 HOSTED_SECTIONS = {"portal", "partners"}
 HOSTED_ACTIONS = {
     "pair", "heartbeat", "disconnect", "enable-owner-source", "stop-owner-source",
@@ -430,6 +436,16 @@ def create_admin_app(
             + links + '<p>Checks show configured setup, not live service health.</p></nav>'
         )
 
+    def platform_enabled() -> bool:
+        return store.get("platform").get("enabled") == "yes"
+
+    def managed_inventory() -> ManagedInventory:
+        name = settings.source_database_profile or store.get("source").get("name", "")
+        profile = repository.get_source_database_profile(name) if name else None
+        if profile is None:
+            raise ValueError("Select a local SQLite inventory connection first")
+        return ManagedInventory(profile)
+
     def page(
         title: str,
         content: str,
@@ -455,6 +471,7 @@ def create_admin_app(
                 + '>'
                 f'{escape(SECTION_LABELS.get(s, s.title()))}</a>'
                 for s in PRIMARY_SECTIONS
+                if s != "manage" or platform_enabled()
             )
             + form("logout", csrf, "", "Sign out")
             + "</nav>"
@@ -1193,6 +1210,11 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                 ("Setup", "Manage your identity, database connections, and mappings.",
                  "/admin/setup"),
             )
+            if platform_enabled():
+                cards += ((
+                    "Manage Inventory", "Create and edit your own sites, racks, devices, ports, "
+                    "companies, services, and circuits.", "/admin/manage",
+                ),)
             company = escape(identity.organization_name) if identity and identity.enabled else ""
             return (
                 '<div class="dashboard-welcome"><p>Company workspace</p>'
@@ -1306,6 +1328,19 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                 + '<p><a class="portal-link" href="/admin/logs">View logs &rarr;</a></p></li></ol>'
                 '<p class="setup-footnote">After selecting a database or changing monitoring '
                 "settings, restart the connector service to apply them to the partner API.</p>"
+                '<section><h3>Main platform mode</h3>'
+                '<p>Enable inventory editing for an OCP-managed local SQLite database. '
+                'Existing external database connections remain read only.</p>'
+                + form(
+                    "platform-mode", csrf,
+                    '<label><input type="checkbox" name="enabled" value="yes"'
+                    + (' checked' if platform_enabled() else '')
+                    + '> Enable pages to create and edit local inventory</label>',
+                    "Save platform mode",
+                )
+                + ('<p><a href="/admin/manage">Open Manage Inventory</a></p>'
+                   if platform_enabled() else '')
+                + '</section>'
                 + legacy
             )
         if section == "identity":
@@ -2826,6 +2861,28 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
             )
         request.state.admin_activity = request.cookies["ocp_admin"]
         request.scope["interaction_page"] = f"admin/{section}"
+        if section == "manage":
+            if not platform_enabled():
+                return page(
+                    "Not found", "<p>Inventory management is disabled.</p>", session["csrf"],
+                    status=404, username=session["username"],
+                )
+            try:
+                content = await run_in_threadpool(
+                    lambda: managed_inventory().page(
+                        request.query_params.get("resource", "locations"),
+                        session["csrf"], request.query_params.get("id", ""),
+                    )
+                )
+            except ValueError as exc:
+                return page(
+                    "Manage Inventory", f'<p role="alert">{escape(exc)}</p>', session["csrf"],
+                    status=400, username=session["username"],
+                )
+            return page(
+                "Manage Inventory", content, session["csrf"],
+                username=session["username"],
+            )
         if section in {"inventory", "shared", "circuits"}:
             def browse_page(content: str, *, status: int = 200):
                 return page(
@@ -3211,6 +3268,32 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                     "Administrator password changed; sessions revoked.",
                 )
                 return RedirectResponse("/admin/login", status_code=303)
+            if action == "platform-mode":
+                enabled = text(data, "enabled", required=False) == "yes"
+                if enabled:
+                    await run_in_threadpool(managed_inventory)
+                store.save("platform", {"enabled": "yes" if enabled else "no"})
+                store.audit(session["username"], "platform.mode.updated")
+                return RedirectResponse("/admin/setup", status_code=303)
+            if action == "platform-save":
+                if not platform_enabled():
+                    return Response("Inventory management is disabled.", status_code=404)
+                resource = text(data, "resource")
+                if resource not in MANAGED_FIELDS:
+                    raise ValueError("Unknown inventory type")
+                values = {
+                    name: text(data, name, required=False)
+                    for name, _, _ in MANAGED_FIELDS[resource]
+                }
+                record_id = text(data, "record_id", required=False)
+                saved_id = await run_in_threadpool(
+                    lambda: managed_inventory().save(resource, values, record_id)
+                )
+                store.audit(session["username"], "platform.inventory.saved")
+                return RedirectResponse(
+                    "/admin/manage?" + urlencode({"resource": resource, "id": saved_id}),
+                    status_code=303,
+                )
             content = await run_in_threadpool(execute, action, data, session["username"])
             store.audit(session["username"], action + ".success")
             log_event(

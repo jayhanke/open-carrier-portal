@@ -13,6 +13,20 @@ partner instances. No central account, hosted website, or pairing service is req
 | **Partner Connections** (`/admin/remote`) | Set up outbound peer connections and manage which resources a partner may receive. |
 | **Setup** (`/admin/setup`) | Change this installation's company identity, configure source connections and mappings, and run readiness checks. |
 
+### Main platform mode (opt in)
+
+An instance can keep its own inventory in a dedicated SQLite database instead of
+reading another inventory system. Create that database with
+[`deploy/inventory.sqlite.sql`](deploy/inventory.sqlite.sql), then add it as an enabled
+SQLite connection under **Connections** and select it as the instance's source.
+The database must retain the `ocp_managed_inventory` marker; the app refuses to
+write to an arbitrary customer database. In **Setup**, enable **Main platform mode**.
+The new **Manage Inventory** page lets administrators create and edit companies,
+sites, racks, devices, ports, services and endpoint circuits. Add records in that order so
+references can be selected. The existing browse pages continue to show the records.
+Disabling the mode hides the editing pages without deleting the inventory.
+Monitoring remains optional and separate from this database.
+
 Keep `/admin` and its assets on your private staff network. Partners use the
 public HTTPS OAuth and resource API routes, not the staff interface or your databases.
 

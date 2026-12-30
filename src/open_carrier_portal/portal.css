@@ -85,11 +85,19 @@ tbody tr:hover { background: #f0f5f4; }
 .quick-search button { margin: 0; }
 .setup-card, .connection-card, .partner-panel, .portal-summary { border-color: var(--portal-border);
   border-radius: 12px; background: white; box-shadow: 0 2px 6px #00000006; }
+.managed-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 1fr);
+  gap: 20px; align-items: start; }
+.managed-grid > section { margin: 0; min-width: 0; }
+.managed-grid h3 { margin-top: 0; color: var(--portal-teal); }
+.managed-grid .scroll { max-height: 34rem; overflow: auto; }
+.managed-grid label { display: block; }
+.managed-grid input, .managed-grid select { box-sizing: border-box; width: 100%; max-width: none; }
 .setup-card::before, .portal-step::before { background: #e3efed; color: var(--portal-teal); }
 .setup-card a, .connection-card summary, .partner-panel summary, .portal-link,
 .partner-secondary, .partner-jumps a { color: var(--portal-teal); }
 .setup-badge.selected, .portal-badge.connected { background: #e5f3e9; color: #24633d; }
 
+@media (max-width: 850px) { .managed-grid { grid-template-columns: 1fr; } }
 @media (max-width: 640px) {
   main { padding: 24px 16px 40px; }
   .app-frame { padding: 16px 16px 0; }
