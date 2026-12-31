@@ -66,6 +66,7 @@ FIELDS: dict[str, tuple[tuple[str, str, str | None], ...]] = {
         ("port_z_id", "Z-end port", "ports"),
         ("service_id", "Service", "services"),
         ("description", "Description", None),
+        ("active", "Status", None),
     ),
 }
 LABELS = {
@@ -186,6 +187,11 @@ class ManagedInventory:
                         "ALTER TABLE circuits ADD COLUMN service_order_id TEXT "
                         "REFERENCES service_orders(source_id)"
                     )
+                if "active" not in circuit_columns:
+                    db.execute(
+                        "ALTER TABLE circuits ADD COLUMN active INTEGER NOT NULL DEFAULT 1 "
+                        "CHECK (active IN (0, 1))"
+                    )
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -284,6 +290,9 @@ class ManagedInventory:
                                     f"Enter a valid {field.replace('_', ' ')}"
                                 ) from exc
                 if resource == "circuits":
+                    cleaned["active"] = cleaned["active"] or "1"
+                    if cleaned["active"] not in {"0", "1"}:
+                        raise ValueError("Choose a valid circuit status")
                     order = db.execute(
                         "SELECT company_id,service_id FROM service_orders WHERE source_id=?",
                         (cleaned["service_order_id"],),
@@ -759,6 +768,18 @@ class ManagedInventory:
                     inputs += (
                         f'<label class="managed-field">{escape(label)}'
                         f'<select name="{name}">{choices}</select></label>'
+                    )
+                elif resource == "circuits" and name == "active":
+                    selected = current.get("active", "1")
+                    options = "".join(
+                        f'<option value="{value}"'
+                        + (" selected" if selected == value else "")
+                        + f">{text}</option>"
+                        for value, text in (("1", "Active"), ("0", "Inactive"))
+                    )
+                    inputs += (
+                        '<label class="managed-field">Status'
+                        f'<select name="active">{options}</select></label>'
                     )
                 else:
                     input_type = (

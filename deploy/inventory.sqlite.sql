@@ -89,7 +89,8 @@ CREATE TABLE IF NOT EXISTS circuits (
     billing_company_id TEXT REFERENCES companies(source_id),
     service_id TEXT REFERENCES services(source_id),
     service_order_id TEXT REFERENCES service_orders(source_id),
-    description TEXT
+    description TEXT,
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS circuit_layout_items (

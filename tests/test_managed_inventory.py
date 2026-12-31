@@ -88,10 +88,12 @@ def test_build_and_edit_complete_local_inventory(tmp_path: Path) -> None:
             port_a_id=port_z,
             port_z_id=port_a,
             service_id=service,
+            active="0",
         ),
         circuit,
     )
     assert managed.record("circuits", circuit)["port_a_id"] == port_z
+    assert managed.record("circuits", circuit)["active"] == "0"
     assert managed.record("locations", site)["address1"] == "Downtown"
     assert "QCIX-1 updated" in managed.page("circuits", "csrf")
     assert "Ordered route" in managed.page("circuits", "csrf", circuit)
@@ -171,6 +173,7 @@ def test_order_can_create_circuit_before_endpoints_are_known(tmp_path: Path) -> 
     record = managed.record("circuits", circuit)
     assert record["port_a_id"] == record["port_z_id"] == ""
     assert record["billing_company_id"] == company
+    assert record["active"] == "1"
     assert record["service_order_id"] == order
     assert "To be assigned" in managed.page("circuits", "csrf", circuit)
     assert "Create circuit for this order" in managed.page("service_orders", "csrf", order)
