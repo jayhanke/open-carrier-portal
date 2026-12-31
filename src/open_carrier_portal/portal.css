@@ -106,6 +106,12 @@ tbody tr:hover { background: #f0f5f4; }
   display: block; width: 100%; max-width: none; margin-top: 6px; }
 .managed-form button { margin-top: 22px; }
 .managed-route { margin-top: 20px; }
+.builder-columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); }
+.builder-columns .route-controls { flex-wrap: wrap; }
+.builder-columns .route-add { min-width: 0; border: 0; padding: 0; }
+.builder-columns .route-add label { min-width: 0; }
+.builder-columns .route-add button { padding: 9px 14px; }
+.builder-columns .route-controls form:last-child button { color: #922e29; background: #fff1ef; }
 .managed-route .managed-section-head p:last-child { color: var(--portal-muted); margin: 0 0 10px; }
 .route-list { list-style: none; padding: 0 0 0 10px; margin: 16px 0 22px; }
 .route-step { position: relative; display: flex; align-items: center; gap: 12px; padding: 11px 0 11px 20px;

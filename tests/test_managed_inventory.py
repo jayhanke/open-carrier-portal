@@ -96,7 +96,7 @@ def test_build_and_edit_complete_local_inventory(tmp_path: Path) -> None:
     assert managed.record("circuits", circuit)["active"] == "0"
     assert managed.record("locations", site)["address1"] == "Downtown"
     assert "QCIX-1 updated" in managed.page("circuits", "csrf")
-    assert "Ordered route" in managed.page("circuits", "csrf", circuit)
+    assert "Committed Path" in managed.page("circuits", "csrf", circuit)
     assert "QCIX-1 updated" in managed.page("service_orders", "csrf", order)
 
 
@@ -277,18 +277,29 @@ def test_circuit_route_uses_ordered_existing_ports(tmp_path: Path) -> None:
             port_z_id=ports[3],
         ),
     )
+    managed.route_action(circuit, "start")
     managed.route_action(circuit, "add", port_id=ports[1])
     managed.route_action(circuit, "add", port_id=ports[2])
+    assert managed.route(circuit) == []
+    managed.route_action(circuit, "commit")
     route = managed.route(circuit)
+    managed.route_action(circuit, "start")
     assert [step["item_source_id"] for step in route] == ports[1:3]
     managed.route_action(circuit, "up", item_id=route[1]["source_id"])
+    managed.route_action(circuit, "commit")
+    managed.route_action(circuit, "start")
     assert [step["item_source_id"] for step in managed.route(circuit)] == [ports[2], ports[1]]
     with pytest.raises(ValueError, match="already in the route"):
         managed.route_action(circuit, "add", port_id=ports[1])
     with pytest.raises(ValueError, match="existing port"):
         managed.route_action(circuit, "add", port_id="unknown")
     managed.route_action(circuit, "remove", item_id=route[0]["source_id"])
+    managed.route_action(circuit, "commit")
+    managed.route_action(circuit, "start")
     assert [step["item_source_id"] for step in managed.route(circuit)] == [ports[2]]
+    managed.route_action(circuit, "add", port_id=ports[1])
+    managed.route_action(circuit, "discard")
+    assert len(managed.route(circuit)) == 1
 
 
 def test_manage_ports_shows_records_beyond_first_200(tmp_path: Path) -> None:
