@@ -444,8 +444,23 @@ class ManagedInventory:
             layout = circuit["circuit_layout_id"]
             draft = db.execute("SELECT items FROM route_drafts WHERE circuit_id=?",
                                (circuit_id,)).fetchone()
-            if not draft and action != "start":
-                raise ValueError("Start a draft before editing the path")
+            def resolve(value):
+                if value.isdecimal() and db.execute(
+                    "SELECT 1 FROM ports WHERE source_id=?", ("sfn-port-" + value,)
+                ).fetchone():
+                    return "sfn-port-" + value
+                return value
+            if action in {"existing_patch", "existing_pw"}:
+                kind = "Patch" if action == "existing_patch" else "PW"
+                source = db.execute(
+                    "SELECT a,b,pwid FROM route_connections WHERE kind=? AND source_id=?",
+                    (kind, port_id),
+                ).fetchone()
+                if source is None:
+                    raise ValueError("Choose a committed local connection ID")
+                port_id, other, pwid = source
+                action = kind
+            port_id, other = resolve(port_id), resolve(other)
             items = self._path(db, circuit, draft)
             ids = [r["source_id"] for r in items]
 
@@ -488,6 +503,8 @@ class ManagedInventory:
                     raise ValueError("Queue changed. Reload the draft")
                 by_id = dict(zip(ids, items))
                 items = [by_id[k] for k in keys]
+            elif action == "append":
+                items.append(port(port_id))
             elif action == "add":
                 items.insert(-1 if len(items) >= 2 else len(items), port(port_id))
             elif action == "ends":
@@ -501,6 +518,8 @@ class ManagedInventory:
                     if row.get("kind") and i == len(items)-2:
                         row["b"] = other
             elif action in {"Patch", "PW", "replace"}:
+                if action == "replace" and not port_id and item_id in ids:
+                    port_id = items[ids.index(item_id)].get("a", "")
                 left, right = port(port_id), port(other)
                 if port_id == other:
                     raise ValueError("Choose distinct connection ports")
@@ -973,7 +992,7 @@ class ManagedInventory:
                 + escape(urlencode({"resource": "circuits", "order_id": record_id}))
                 + '">+ Create circuit for this order</a></section>'
             )
-        if resource == "circuits" and record_id:
+        if resource == "circuits" and record_id and view != "edit":
             with self.connect() as db:
                 draft = db.execute("SELECT items FROM route_drafts WHERE circuit_id=?",
                                    (record_id,)).fetchone()
@@ -989,104 +1008,17 @@ class ManagedInventory:
                     "JOIN ports p ON p.source_id=l.port_id JOIN devices d ON d.source_id=p.device_id "
                     "WHERE l.circuit_id=? ORDER BY d.name,p.name", (record_id,)
                 ).fetchall()
-                steps = self._path(db, current, draft) if draft else []
                 live = self._path(db, current)
-            ports = {r["source_id"]: r["name"] for r in self.rows("ports")}
-
-            def picker(name, label, value=""):
-                options = "".join(
-                    f'<option value="{escape(k)}"{" selected" if k == value else ""}>{escape(v)}</option>'
-                    for k,v in ports.items()
-                )
-                return (f'<label>{label}<select required name="{name}">'
-                        f'<option value="">Choose port</option>{options}</select></label>')
-
-            def step(label, detail, controls="", key=""):
-                drag = f' draggable="true" data-key="{escape(key)}"' if key else ""
-                return (
-                    f'<li class="route-step"{drag}><span class="route-dot"></span>'
-                    f"<div><strong>{escape(label)}</strong><span>{escape(detail)}</span></div>"
-                    f'<div class="route-controls">{controls}</div></li>'
-                )
-
-            def action_form(action: str, label: str, fields: str = "") -> str:
-                return (
-                    '<form class="route-add" method="post" action="/admin/platform-route">'
-                    f'<input type="hidden" name="csrf" value="{escape(csrf)}">'
-                    f'<input type="hidden" name="circuit_id" value="{escape(record_id)}">'
-                    f'<input type="hidden" name="action" value="{action}">'
-                    f'{fields}<button type="submit">{label}</button></form>'
-                )
-
-            def render_path(rows, editable=False):
-                result = ""
-                for i, item in enumerate(rows):
-                    key = item["source_id"]
-                    kind = item.get("kind")
-                    controls = ""
-                    if editable:
-                        hidden = f'<input type="hidden" name="item_id" value="{escape(key)}">'
-                        if i:
-                            controls += action_form("up", "Move up", hidden)
-                        if i+1 < len(rows):
-                            controls += action_form("down", "Move down", hidden)
-                        controls += action_form("remove", "Remove", hidden)
-                        if kind:
-                            controls += "<details><summary>Replace</summary>" + action_form(
-                                "replace", "Replace in draft", hidden
-                                + picker("port_id", "Port A", item["a"])
-                                + picker("other", "Port B", item["b"])
-                                + (f'<label>PW ID<input required name="pwid" value="{escape(item["pwid"])}"></label>'
-                                   if kind == "PW" else "")
-                            ) + "</details>"
-                    if kind:
-                        label = "Patch" if kind == "Patch" else "Pseudowire " + item["pwid"]
-                        detail = ports.get(item["a"], "?") + " → " + ports.get(item["b"], "?")
-                    else:
-                        label = "Port A" if i == 0 and (editable or current["port_a_id"]) else "Port Z" if i == len(rows)-1 and (editable or current["port_z_id"]) else "Port"
-                        detail = ports.get(item["item_source_id"], "Missing port")
-                    result += step(label, detail, controls, key if editable else "")
-                return result
-
-            path = render_path(live)
-            if not current["port_a_id"]:
-                path = step("Port A", "To be assigned") + path
-            if not current["port_z_id"]:
-                path += step("Port Z", "To be assigned")
-            patch_rows = "".join(
-                step(f"Patch {pid}", f"{device} / {port} - {remote or 'Unknown destination'}")
-                for port, device, pid, remote in patches
-            )
-            queue = action_form("start", "Start Draft")
-            if draft:
-                first = steps[0].get("item_source_id") if steps else ""
-                last = steps[-1].get("item_source_id") if len(steps)>1 else ""
-                pair = picker("port_id", "Port A") + picker("other", "Port B")
-                queue = (
-                    action_form("ends", "Set endpoints", picker("port_id", "Port A", first)
-                                + picker("other", "Port Z", last))
-                    + '<details><summary>Add port</summary>' + action_form("add", "Add Item", picker("port_id", "Port")) + '</details>'
-                    + '<details><summary>Add patch</summary>' + action_form("Patch", "Create patch", pair) + '</details>'
-                    + '<details><summary>Add pseudowire</summary>'
-                    + action_form("PW", "Create pseudowire", pair + '<label>PW ID<input name="pwid" required maxlength="120"></label>') + '</details>'
-                    + '<ol class="route-list" id="builder-queue">' + render_path(steps, True) + '</ol>'
-                    + '<div hidden>' + action_form("reorder", "Reorder", '<input type="hidden" name="order" id="route-order">') + '</div>'
-                    + '<div class="route-controls">' + action_form("commit", "Commit Draft")
-                    + action_form("discard", "Discard Draft") + '</div>'
-                )
-            route_html = (
-                '<section class="managed-route"><p class="managed-eyebrow">Circuit Builder</p>'
-                f'<h2>{escape(current["name"])}</h2>'
-                f'<p>{escape(info[0] or "")} &middot; SO {info[1] or "Unassigned"} &middot; '
-                f'{escape(current["description"])}</p><div class="managed-grid builder-columns">'
-                '<section><p class="managed-eyebrow">Draft Layout</p><h3>Builder Queue</h3>'
-                '<p>Drag rows or use Move up and Move down. The first and last ports set A and Z.</p>'
-                + queue + '</section><section><p class="managed-eyebrow">Committed Layout</p>'
-                + f'<h3>Committed Path</h3><p>{escape(info[2] or "Service unassigned")} &middot; '
-                + f'{len(live)} items</p><ol class="route-list">{path}</ol>'
-                + ('<h3>Linked patches</h3><ul class="route-list">' + patch_rows + '</ul>' if patches else "")
-                + '</section></div></section>'
-            )
+                steps = self._path(db, current, draft) if draft else live
+                ports = {r[0]: tuple(r[1:]) for r in db.execute(
+                    "SELECT p.source_id,p.name,d.source_id,d.name,r.source_id,r.name "
+                    "FROM ports p JOIN devices d ON d.source_id=p.device_id "
+                    "JOIN racks r ON r.source_id=d.rack_id ORDER BY d.name,p.name"
+                )}
+            from open_carrier_portal.builder import render_builder
+            return render_builder(current, csrf, info, live, steps, ports, patches)
+        if resource == "circuits" and record_id:
+            tabs += '<a href="/admin/manage?resource=circuits&amp;id=' + escape(record_id) + '">Circuit Builder</a>'
         return (
             '<div class="managed-intro"><p class="managed-eyebrow">Main platform / Inventory</p>'
             f"<h2>{escape(LABELS[resource])}</h2><p>{escape(guidance)}</p></div>"

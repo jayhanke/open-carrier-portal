@@ -188,3 +188,48 @@ tbody tr:hover { background: #f0f5f4; }
   .nav-card { transition: none; }
   .nav-card:hover { transform: none; }
 }
+#circuit-builder { color:#1f2937; font:14px/1.5 system-ui,sans-serif; --teal:#095051; overflow-wrap:anywhere }
+#circuit-builder :is(header,.cb-actions,form:not([hidden])) { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:0 }
+#circuit-builder header { justify-content:space-between; padding:0; background:none; color:inherit; box-shadow:none }
+#circuit-builder :is(h2,h3,h4,p,dl,dd,ol,button,input,select,label) { margin:0 }
+#circuit-builder h2 { font-size:24px; color:var(--teal) }
+#circuit-builder h4 { font-size:18px }
+#circuit-builder h3,#circuit-builder strong { font-size:12px; text-transform:uppercase; letter-spacing:.1em; color:var(--teal); font-weight:700 }
+#circuit-builder :is(p,small,label,dt,.item-position) { color:#667085 }
+#circuit-builder a { color:var(--teal); font-weight:600 }
+#circuit-builder :is(.cb-top,.cb-bottom,.cb-ends) { display:grid; gap:24px; margin-top:24px; grid-template-columns:repeat(2,minmax(0,1fr)) }
+#circuit-builder .cb-top { grid-template-columns:minmax(0,1fr) minmax(0,2fr) }
+#circuit-builder article { padding:0; margin:0; background:white; border:1px solid #e5e7eb; border-radius:12px; box-shadow:0 2px 5px #11182712; min-width:0; overflow:hidden }
+#circuit-builder .cb-top article,#circuit-builder aside { padding:24px }
+#circuit-builder .cb-top h3 { color:#806235; margin-bottom:10px }
+#circuit-builder dt { font-size:12px; text-transform:uppercase; margin-top:8px }
+#circuit-builder .cb-ends>div { background:#f9fafb; border-radius:8px; padding:14px; font-weight:600 }
+#circuit-builder .cb-bottom article>header { background:#f9fafb; padding:16px 24px; border-bottom:1px solid #e5e7eb }
+#circuit-builder .cb-bottom h3 { color:#6b7280 }
+#circuit-builder ol { list-style:none; padding:0 }
+#circuit-builder li { display:flex; align-items:flex-start; gap:12px; padding:12px 16px; border-bottom:1px solid #f3f4f6; margin:0; flex-wrap:wrap }
+#circuit-builder li:nth-child(even) { background:#f9fafb }
+#circuit-builder .cb-info { flex:1 1 180px; min-width:0 }
+#circuit-builder small { display:block; font-size:12px }
+#circuit-builder code { background:#f3f4f6; border:1px solid #e5e7eb; border-radius:4px; padding:2px 5px; font-size:11px }
+#circuit-builder .item-position { font:12px monospace }
+#circuit-builder form:not([hidden]) { align-items:end }
+#circuit-builder label { font-size:12px; display:block; width:auto }
+#circuit-builder :is(input:not([type=hidden]),select) { display:block; padding:8px; color:#1f2937; background:white; border:1px solid #d1d5db; border-radius:5px; width:132px; font-size:14px }
+#circuit-builder button,#circuit-builder summary { display:inline-flex; cursor:pointer; font-size:12px; font-weight:600; padding:8px 12px; border-radius:6px; color:white; background:var(--teal); border:1px solid transparent }
+#circuit-builder :is(.cb-discard,.cb-remove) button { color:#b91c1c; background:#fef2f2; border-color:#fecaca }
+#circuit-builder summary { color:#1d4ed8; background:#eff6ff; border-color:#bfdbfe }
+#circuit-builder .Patch summary { color:#854d0e; background:#fefce8; border-color:#fde68a }
+#circuit-builder .PW summary { color:#7e22ce; background:#faf5ff; border-color:#e9d5ff }
+#circuit-builder details[open] { flex-basis:100% }
+#circuit-builder details form { padding:12px; background:#f9fafb; margin-top:8px }
+#circuit-builder .draft-sort-item,#circuit-builder .drag-handle { cursor:grab }
+#circuit-builder .drag-handle { background:none; color:#9ca3af; padding:0; font-size:20px }
+#circuit-builder .cb-path { margin:24px; position:relative }
+#circuit-builder .cb-path:before { content:""; position:absolute; top:20px; bottom:24px; left:30px; width:2px; background:#e5e7eb }
+#circuit-builder .marker { position:relative; display:grid; place-items:center; width:30px; height:30px; border-radius:50%; background:var(--teal); color:white; font-size:11px; box-shadow:0 0 0 4px white }
+#circuit-builder .marker.Patch { background:#806235 }
+#circuit-builder .marker.PW { background:#0a6364 }
+#circuit-builder .opacity-40 { opacity:.4 }
+#circuit-builder.pointer-events-none { pointer-events:none; opacity:.7 }
+@media(max-width:1000px) { #circuit-builder :is(.cb-top,.cb-bottom,.cb-ends) { grid-template-columns:1fr } }

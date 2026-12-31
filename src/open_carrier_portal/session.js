@@ -118,26 +118,117 @@
     }
   }, 30000);
 })();
-document.addEventListener("DOMContentLoaded", () => {
-  const queue = document.getElementById("builder-queue");
-  const order = document.getElementById("route-order");
-  if (!queue || !order) return;
-  let moving;
-  queue.addEventListener("dragstart", event => {
-    moving = event.target.closest("li[data-key]");
-    if (moving) event.dataTransfer.setData("text/plain", moving.dataset.key);
-  });
-  queue.addEventListener("dragover", event => {
-    if (moving) event.preventDefault();
-  });
-  queue.addEventListener("drop", event => {
-    const target = event.target.closest("li[data-key]");
-    if (!moving || !target || target === moving) return;
-    event.preventDefault();
-    const box = target.getBoundingClientRect();
-    target[event.clientY > box.top + box.height / 2 ? "after" : "before"](moving);
-    order.value = Array.from(queue.children, row => row.dataset.key).join(",");
-    order.form.requestSubmit();
-  });
-  queue.addEventListener("dragend", () => { moving = null; });
-});
+
+  (function () {
+    if (!document.getElementById('circuit-builder')) return;
+    const builderUrl = '/admin/platform-route';
+    async function refresh(form) {
+      const response = await fetch(builderUrl, {method: 'POST', body: new FormData(form)});
+      const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+      const updated = doc.getElementById('circuit-builder');
+      if (!response.ok || !updated) {
+        throw new Error(doc.querySelector('main p[role=alert],main section p,main > p')?.textContent
+          || 'Could not update the draft. Check the port IDs and queue order.');
+      }
+      document.getElementById('circuit-builder').replaceWith(updated);
+      initializeDraftSorting();
+    }
+
+    function initializeDraftSorting() {
+      const list = document.getElementById('draft-sort-list');
+      const form = document.getElementById('draft-reorder-form');
+      if (!list || !form) return;
+
+      let dragged = null;
+      list.addEventListener('keydown', async event => {
+        if (!event.target.matches('.drag-handle') || !['ArrowUp','ArrowDown'].includes(event.key)) return;
+        event.preventDefault();
+        const item = event.target.closest('li');
+        const up = event.key === 'ArrowUp';
+        const sibling = up ? item.previousElementSibling : item.nextElementSibling;
+        if (!sibling) return;
+        sibling[up ? 'before' : 'after'](item);
+        try { await saveOrder(); }
+        catch (error) { sibling[up ? 'after' : 'before'](item); window.alert(error.message); }
+      });
+      let originalOrder = [];
+      const rows = function () { return Array.from(list.querySelectorAll('.draft-sort-item')); };
+      const refreshPositions = function () {
+        rows().forEach(function (row, index) {
+          const label = row.querySelector('.item-position');
+          if (label) label.textContent = 'Position ' + (1 + index * 10);
+        });
+      };
+
+      async function saveOrder() {
+        document.getElementById('item-order').value = rows().map(function (row) {
+          return row.dataset.itemId;
+        }).join(',');
+        await refresh(form);
+      }
+
+      rows().forEach(function (row) {
+        row.addEventListener('dragstart', function (event) {
+          dragged = row;
+          originalOrder = rows();
+          row.classList.add('opacity-40');
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', row.dataset.itemId);
+        });
+        row.addEventListener('dragend', function () {
+          row.classList.remove('opacity-40');
+          if (dragged) {
+            originalOrder.forEach(item => list.appendChild(item));
+            refreshPositions();
+          }
+          dragged = null;
+        });
+        row.addEventListener('dragover', function (event) {
+          event.preventDefault();
+          if (!dragged || dragged === row) return;
+          const bounds = row.getBoundingClientRect();
+          list.insertBefore(dragged, event.clientY > bounds.top + bounds.height / 2 ? row.nextSibling : row);
+          refreshPositions();
+        });
+        row.addEventListener('drop', async function (event) {
+          event.preventDefault();
+          if (!dragged) return;
+          try {
+            dragged = null;
+            await saveOrder();
+          } catch (error) {
+            originalOrder.forEach(function (item) { list.appendChild(item); });
+            refreshPositions();
+            window.alert(error.message);
+          }
+        });
+      });
+    }
+
+    document.addEventListener('submit', async function (event) {
+      const submittedForm = event.target;
+      const queue = submittedForm.closest('#circuit-builder');
+      if (!queue || submittedForm.id === 'draft-reorder-form') return;
+      event.preventDefault();
+
+      const submitButton = event.submitter || submittedForm.querySelector('button[type="submit"]');
+      if (submitButton) {
+        submitButton.disabled = true;
+        submitButton.classList.add('opacity-50');
+      }
+      queue.classList.add('opacity-70', 'pointer-events-none');
+
+      try {
+        await refresh(submittedForm);
+      } catch (error) {
+        queue.classList.remove('opacity-70', 'pointer-events-none');
+        if (submitButton) {
+          submitButton.disabled = false;
+          submitButton.classList.remove('opacity-50');
+        }
+        window.alert(error.message);
+      }
+    });
+
+    initializeDraftSorting();
+  }());

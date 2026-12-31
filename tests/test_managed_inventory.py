@@ -277,7 +277,15 @@ def test_circuit_route_uses_ordered_existing_ports(tmp_path: Path) -> None:
             port_z_id=ports[3],
         ),
     )
-    managed.route_action(circuit, "start")
+    builder = managed.page("circuits", "csrf", circuit)
+    assert 'id="draft-sort-list"' in builder and "Add Pseudowire" in builder
+    assert "Back to Circuit Detail" in builder and "Start Draft" not in builder
+    assert 'action="/admin/platform-save"' not in builder
+    assert 'action="/admin/platform-save"' in managed.page("circuits", "csrf", circuit, view="edit")
+    managed.route_action(circuit, "Patch", ports[0], other=ports[3])
+    assert "Replace connection" in managed.page("circuits", "csrf", circuit)
+    managed.route_action(circuit, "discard")
+    assert "Replace connection" not in managed.page("circuits", "csrf", circuit)
     managed.route_action(circuit, "add", port_id=ports[1])
     managed.route_action(circuit, "add", port_id=ports[2])
     assert managed.route(circuit) == []
