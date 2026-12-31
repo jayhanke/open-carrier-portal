@@ -43,7 +43,7 @@ FIELDS: dict[str, tuple[tuple[str, str, str | None], ...]] = {
         ("owner_company_id", "Owner company", "companies"),
         ("connector_type", "Connector type", None),
         ("vlan", "VLAN", None),
-        ("ip_address", "IP address", None),
+        ("nni", "NNI", None),
     ),
     "services": (
         ("name", "Service name", None),
@@ -315,6 +315,8 @@ class ManagedInventory:
                     if not cleaned["service_id"]:
                         cleaned["service_id"] = order["service_id"] or ""
                     columns.append("billing_company_id")
+                if resource == "ports" and cleaned["nni"] not in {"", "0", "1"}:
+                    raise ValueError("Choose a valid NNI value")
                 if record_id:
                     old = self.record(resource, record_id)
                     if resource == "circuits":
@@ -598,7 +600,7 @@ class ManagedInventory:
                     device_link = link("devices", device_id, device["name"])
                     circuits = self.related_circuits(device_id)
                     ports = db.execute(
-                        "SELECT source_id,name,connector_type,vlan,ip_address FROM ports "
+                        "SELECT source_id,name,connector_type,vlan,nni FROM ports "
                         "WHERE device_id=? ORDER BY name",
                         (device_id,),
                     ).fetchall()
@@ -632,13 +634,13 @@ class ManagedInventory:
                     if resource == "devices":
                         children = section(
                             "Ports",
-                            ("Port", "Connector", "VLAN", "IP address", "Circuits"),
+                            ("Port", "Connector", "VLAN", "NNI", "Circuits"),
                             [
                                 row(
                                     link("ports", port["source_id"], port["name"]),
                                     escape(port["connector_type"] or "—"),
                                     escape(port["vlan"] or "—"),
-                                    escape(port["ip_address"] or "—"),
+                                    "Yes" if port["nni"] else "No" if port["nni"] is not None else "—",
                                     circuit_links(port["source_id"]),
                                 )
                                 for port in ports
@@ -687,7 +689,7 @@ class ManagedInventory:
                             ("Device", device["name"]),
                             ("Connector", current["connector_type"]),
                             ("VLAN", current["vlan"]),
-                            ("IP address", current["ip_address"]),
+                            ("NNI", "Yes" if current["nni"] == "1" else "No" if current["nni"] == "0" else "—"),
                         ]
         summary = "".join(
             f"<div><dt>{escape(label)}</dt><dd>{escape(value or '—')}</dd></div>"
@@ -793,6 +795,18 @@ class ManagedInventory:
                     inputs += (
                         f'<label class="managed-field">{escape(label)}'
                         f'<select name="{name}">{choices}</select></label>'
+                    )
+                elif resource == "ports" and name == "nni":
+                    selected = current.get("nni", "")
+                    options = "".join(
+                        f'<option value="{option}"'
+                        + (" selected" if selected == option else "")
+                        + f">{text}</option>"
+                        for option, text in (("", "Unknown"), ("1", "Yes"), ("0", "No"))
+                    )
+                    inputs += (
+                        '<label class="managed-field">NNI'
+                        f'<select name="nni">{options}</select></label>'
                     )
                 elif resource == "circuits" and name == "active":
                     selected = current.get("active", "1")

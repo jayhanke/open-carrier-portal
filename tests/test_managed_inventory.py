@@ -131,7 +131,7 @@ def test_site_rack_device_details_show_children_and_circuits(tmp_path: Path) -> 
             management_ip="192.0.2.4",
         ),
     )
-    port_a = managed.save("ports", values("ports", name="Ethernet1", device_id=device))
+    port_a = managed.save("ports", values("ports", name="Ethernet1", device_id=device, nni="1"))
     port_z = managed.save("ports", values("ports", name="Ethernet2", device_id=device))
     order = managed.save("service_orders", values("service_orders", company_id=company))
     circuit = managed.save(
@@ -153,9 +153,14 @@ def test_site_rack_device_details_show_children_and_circuits(tmp_path: Path) -> 
     device_html = managed.page("devices", "csrf", device, view="detail")
     assert "192.0.2.4" in device_html
     assert "Ethernet1" in device_html and "Ethernet2" in device_html
+    assert "<th>NNI</th>" in device_html
+    assert "<th>IP address</th>" not in device_html
+    assert "<td>Yes</td>" in device_html
     assert "QCIX-CID-1" in device_html
     assert f"id={circuit}" in device_html
-    assert "QCIX-CID-1" in managed.page("ports", "csrf", port_a, view="detail")
+    port_html = managed.page("ports", "csrf", port_a, view="detail")
+    assert "QCIX-CID-1" in port_html
+    assert "<dt>NNI</dt><dd>Yes</dd>" in port_html
     assert f'value="{device}" selected' in managed.page("ports", "csrf", parent_id=device)
     second = managed.save(
         "devices",
