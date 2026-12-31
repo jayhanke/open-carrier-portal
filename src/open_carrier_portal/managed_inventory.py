@@ -128,6 +128,18 @@ class ManagedInventory:
                     "item_source_id TEXT NOT NULL REFERENCES ports(source_id), "
                     "UNIQUE (circuit_layout_id, position))"
                 )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS circuit_port_links ("
+                    "circuit_id TEXT NOT NULL REFERENCES circuits(source_id) ON DELETE CASCADE, "
+                    "port_id TEXT NOT NULL REFERENCES ports(source_id), "
+                    "link_type TEXT NOT NULL "
+                    "CHECK (link_type IN ('endpoint','route_port','patch','pseudowire')), "
+                    "PRIMARY KEY (circuit_id,port_id,link_type))"
+                )
+                db.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_circuit_port_links_port "
+                    "ON circuit_port_links(port_id)"
+                )
                 for resource, fields in FIELDS.items():
                     columns = {row["name"] for row in db.execute(f"PRAGMA table_info({resource})")}
                     expected = {"source_id"} | {
@@ -438,15 +450,22 @@ class ManagedInventory:
     def related_circuits(self, device_id: str) -> dict[str, list[dict[str, str]]]:
         with self.connect() as db:
             rows = db.execute(
-                "SELECT p.source_id AS port_id,c.source_id AS circuit_id,c.name AS circuit_name "
+                "SELECT DISTINCT refs.port_id,c.source_id AS circuit_id,"
+                "c.name AS circuit_name,c.active,co.name AS billing_company "
+                "FROM (SELECT p.source_id AS port_id,c.source_id AS circuit_id "
                 "FROM ports p JOIN circuit_layouts l "
                 "ON l.port_a_id=p.source_id OR l.port_z_id=p.source_id "
                 "JOIN circuits c ON c.circuit_layout_id=l.source_id WHERE p.device_id=? "
-                "UNION SELECT p.source_id,c.source_id,c.name FROM ports p "
+                "UNION SELECT p.source_id,c.source_id FROM ports p "
                 "JOIN circuit_layout_items i ON i.item_source_id=p.source_id "
                 "JOIN circuits c ON c.circuit_layout_id=i.circuit_layout_id "
-                "WHERE p.device_id=? ORDER BY port_id,circuit_name",
-                (device_id, device_id),
+                "WHERE p.device_id=? UNION SELECT p.source_id,l.circuit_id "
+                "FROM ports p JOIN circuit_port_links l ON l.port_id=p.source_id "
+                "WHERE p.device_id=?) AS refs "
+                "JOIN circuits c ON c.source_id=refs.circuit_id "
+                "LEFT JOIN companies co ON co.source_id=c.billing_company_id "
+                "ORDER BY refs.port_id,c.name",
+                (device_id, device_id, device_id),
             ).fetchall()
         result: dict[str, list[dict[str, str]]] = {}
         for row in rows:
@@ -600,6 +619,16 @@ class ManagedInventory:
                             or "—"
                         )
 
+                    def circuit_row(item: dict[str, str]) -> str:
+                        url = "/admin/manage?" + urlencode(
+                            {"resource": "circuits", "id": item["circuit_id"]}
+                        )
+                        return row(
+                            f'<a href="{escape(url)}">{escape(item["circuit_name"])}</a>',
+                            escape(item["billing_company"] or "—"),
+                            "Active" if item["active"] else "Inactive",
+                        )
+
                     if resource == "devices":
                         children = section(
                             "Ports",
@@ -617,22 +646,18 @@ class ManagedInventory:
                             add_link("ports", device_id, "Add port"),
                         )
                         distinct = {
-                            item["circuit_id"]: item["circuit_name"]
+                            item["circuit_id"]: item
                             for matches in circuits.values()
                             for item in matches
                         }
                         children += section(
                             "Circuits",
-                            ("Circuit",),
+                            ("Circuit", "Customer", "Status"),
                             [
-                                row(
-                                    '<a href="/admin/manage?'
-                                    + escape(urlencode({"resource": "circuits", "id": key}))
-                                    + '">'
-                                    + escape(name)
-                                    + "</a>"
+                                circuit_row(item)
+                                for item in sorted(
+                                    distinct.values(), key=lambda item: item["circuit_name"]
                                 )
-                                for key, name in sorted(distinct.items(), key=lambda item: item[1])
                             ],
                         )
                         owner = db.execute(
@@ -655,8 +680,8 @@ class ManagedInventory:
                         crumbs += " / " + device_link + " / " + escape(title)
                         children = section(
                             "Circuits",
-                            ("Circuit",),
-                            [row(circuit_links(record_id))] if record_id in circuits else [],
+                            ("Circuit", "Customer", "Status"),
+                            [circuit_row(item) for item in circuits.get(record_id, [])],
                         )
                         facts = [
                             ("Device", device["name"]),

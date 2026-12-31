@@ -102,6 +102,15 @@ CREATE TABLE IF NOT EXISTS circuit_layout_items (
     UNIQUE (circuit_layout_id, position)
 );
 
+CREATE TABLE IF NOT EXISTS circuit_port_links (
+    circuit_id TEXT NOT NULL REFERENCES circuits(source_id) ON DELETE CASCADE,
+    port_id TEXT NOT NULL REFERENCES ports(source_id),
+    link_type TEXT NOT NULL CHECK (link_type IN ('endpoint', 'route_port', 'patch', 'pseudowire')),
+    PRIMARY KEY (circuit_id, port_id, link_type)
+);
+
+CREATE INDEX IF NOT EXISTS idx_circuit_port_links_port ON circuit_port_links(port_id);
+
 CREATE INDEX IF NOT EXISTS idx_layout_items_layout
     ON circuit_layout_items(circuit_layout_id, position);
 

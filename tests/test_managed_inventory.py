@@ -157,6 +157,31 @@ def test_site_rack_device_details_show_children_and_circuits(tmp_path: Path) -> 
     assert f"id={circuit}" in device_html
     assert "QCIX-CID-1" in managed.page("ports", "csrf", port_a, view="detail")
     assert f'value="{device}" selected' in managed.page("ports", "csrf", parent_id=device)
+    second = managed.save(
+        "devices",
+        values(
+            "devices",
+            name="QCIX-Transit",
+            rack_id=rack,
+            company_id=company,
+        ),
+    )
+    transit_port = managed.save(
+        "ports",
+        values(
+            "ports",
+            name="Ethernet9",
+            device_id=second,
+        ),
+    )
+    with managed.connect() as db:
+        db.execute(
+            "INSERT INTO circuit_port_links(circuit_id,port_id,link_type) VALUES (?,?,?)",
+            (circuit, transit_port, "patch"),
+        )
+    transit_html = managed.page("devices", "csrf", second, view="detail")
+    assert "QCIX-CID-1" in transit_html
+    assert "QCIX" in transit_html and "Active" in transit_html
 
 
 def test_order_can_create_circuit_before_endpoints_are_known(tmp_path: Path) -> None:
