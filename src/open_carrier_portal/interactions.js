@@ -120,12 +120,11 @@
     const form = event.target;
     const trace = forms.get(form) || activate(event.submitter || form);
     forms.delete(form);
-    const url = new URL(
-      event.submitter?.hasAttribute("formaction") ? event.submitter.formAction : form.action,
-      location.href
-    );
+    // Named controls such as the builder's "action" input shadow form properties.
+    const destination = event.submitter?.getAttribute("formaction") ?? form.getAttribute("action");
+    const url = new URL(destination || location.href, document.baseURI);
     if (url.origin !== location.origin) return;
-    const method = (event.submitter?.getAttribute("formmethod") || form.method).toLowerCase();
+    const method = (event.submitter?.getAttribute("formmethod") ?? form.getAttribute("method") ?? "get").toLowerCase();
     if (method === "get") {
       for (const [name, value] of [[actionQuery, trace.action_id], [interactionQuery, trace.interaction_id]]) {
         let input = form.elements.namedItem(name);
