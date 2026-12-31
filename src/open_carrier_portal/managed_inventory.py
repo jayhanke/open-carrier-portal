@@ -88,6 +88,7 @@ SINGULAR = {
     "service_orders": "service order",
     "circuits": "circuit",
 }
+DETAIL_RESOURCES = {"locations", "racks", "devices", "ports"}
 REQUIRED = {
     "companies": {"name"},
     "locations": {"address1"},
@@ -224,9 +225,7 @@ class ManagedInventory:
                 return db.execute(
                     "SELECT source_id, address1 AS name FROM locations ORDER BY address1"
                 ).fetchall()
-            return db.execute(
-                f"SELECT source_id, name FROM {resource} ORDER BY name"
-            ).fetchall()
+            return db.execute(f"SELECT source_id, name FROM {resource} ORDER BY name").fetchall()
 
     def record(self, resource: str, record_id: str) -> dict[str, str]:
         self._resource(resource)
@@ -421,8 +420,269 @@ class ManagedInventory:
                     (position, identifier),
                 )
 
-    def page(self, resource: str, csrf: str, record_id: str = "", order_id: str = "") -> str:
+    @staticmethod
+    def detail_url(resource: str, record_id: str) -> str:
+        return "/admin/manage?" + urlencode(
+            {"resource": resource, "id": record_id, "view": "detail"}
+        )
+
+    def related_circuits(self, device_id: str) -> dict[str, list[dict[str, str]]]:
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT p.source_id AS port_id,c.source_id AS circuit_id,c.name AS circuit_name "
+                "FROM ports p JOIN circuit_layouts l "
+                "ON l.port_a_id=p.source_id OR l.port_z_id=p.source_id "
+                "JOIN circuits c ON c.circuit_layout_id=l.source_id WHERE p.device_id=? "
+                "UNION SELECT p.source_id,c.source_id,c.name FROM ports p "
+                "JOIN circuit_layout_items i ON i.item_source_id=p.source_id "
+                "JOIN circuits c ON c.circuit_layout_id=i.circuit_layout_id "
+                "WHERE p.device_id=? ORDER BY port_id,circuit_name",
+                (device_id, device_id),
+            ).fetchall()
+        result: dict[str, list[dict[str, str]]] = {}
+        for row in rows:
+            result.setdefault(row["port_id"], []).append(dict(row))
+        return result
+
+    def detail_page(self, resource: str, record_id: str) -> str:
+        if resource not in DETAIL_RESOURCES:
+            raise ValueError("No detail page for this inventory type")
+        current = self.record(resource, record_id)
+
+        def link(kind: str, identifier: str, label: str) -> str:
+            return f'<a href="{escape(self.detail_url(kind, identifier))}">{escape(label)}</a>'
+
+        def row(*cells: str) -> str:
+            return "<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>"
+
+        def section(title: str, columns: tuple[str, ...], rows: list[str], action: str = "") -> str:
+            heading = "".join(f"<th>{escape(column)}</th>" for column in columns)
+            body = "".join(rows) or (
+                f'<tr><td colspan="{len(columns)}">No {escape(title.lower())} yet.</td></tr>'
+            )
+            return (
+                '<section class="managed-detail-section">'
+                f'<div class="managed-detail-section-head"><h3>{escape(title)}</h3>{action}</div>'
+                f'<div class="scroll"><table><thead><tr>{heading}</tr></thead>'
+                f"<tbody>{body}</tbody></table></div></section>"
+            )
+
+        def add_link(kind: str, parent: str, label: str) -> str:
+            return (
+                '<a class="managed-create-link" href="/admin/manage?'
+                + escape(urlencode({"resource": kind, "parent_id": parent}))
+                + f'">+ {escape(label)}</a>'
+            )
+
+        with self.connect() as db:
+            if resource == "locations":
+                site = current
+                rack_rows = db.execute(
+                    "SELECT r.source_id,r.name,r.site_code,c.name AS owner,"
+                    "COUNT(d.source_id) AS device_count FROM racks r "
+                    "LEFT JOIN companies c ON c.source_id=r.company_id "
+                    "LEFT JOIN devices d ON d.rack_id=r.source_id "
+                    "WHERE r.location_id=? GROUP BY r.source_id ORDER BY r.name",
+                    (record_id,),
+                ).fetchall()
+                children = section(
+                    "Racks",
+                    ("Rack", "Owner", "Site code", "Devices"),
+                    [
+                        row(
+                            link("racks", rack["source_id"], rack["name"]),
+                            escape(rack["owner"] or "—"),
+                            escape(rack["site_code"] or "—"),
+                            str(rack["device_count"]),
+                        )
+                        for rack in rack_rows
+                    ],
+                    add_link("racks", record_id, "Add rack"),
+                )
+                title = site["address1"] or "Site"
+                subtitle = ", ".join(filter(None, (site["city"], site["state"])))
+                crumbs = '<a href="/admin/manage?resource=locations">Sites</a> / ' + escape(title)
+                facts = [
+                    ("Address", " ".join(filter(None, (site["address1"], site["address2"])))),
+                    ("City", site["city"]),
+                    ("State", site["state"]),
+                    ("Postal code", site["postal_code"]),
+                    ("Floor", site["floor"]),
+                    ("Suite", site["suite"]),
+                    ("Racks", str(len(rack_rows))),
+                ]
+            else:
+                rack_id = (
+                    record_id
+                    if resource == "racks"
+                    else (current["rack_id"] if resource == "devices" else "")
+                )
+                if resource == "ports":
+                    device = self.record("devices", current["device_id"])
+                    rack_id = device["rack_id"]
+                rack = self.record("racks", rack_id)
+                site = self.record("locations", rack["location_id"])
+                site_link = link("locations", rack["location_id"], site["address1"] or "Site")
+                rack_link = link("racks", rack_id, rack["name"])
+                crumbs = (
+                    '<a href="/admin/manage?resource=locations">Sites</a> / '
+                    + site_link
+                    + " / "
+                    + rack_link
+                )
+                if resource == "racks":
+                    devices = db.execute(
+                        "SELECT d.source_id,d.name,d.type,c.name AS owner,"
+                        "COUNT(p.source_id) AS port_count FROM devices d "
+                        "LEFT JOIN companies c ON c.source_id=d.company_id "
+                        "LEFT JOIN ports p ON p.device_id=d.source_id "
+                        "WHERE d.rack_id=? GROUP BY d.source_id ORDER BY d.name",
+                        (record_id,),
+                    ).fetchall()
+                    children = section(
+                        "Devices",
+                        ("Device", "Type", "Owner", "Ports"),
+                        [
+                            row(
+                                link("devices", device["source_id"], device["name"]),
+                                escape(device["type"] or "—"),
+                                escape(device["owner"] or "—"),
+                                str(device["port_count"]),
+                            )
+                            for device in devices
+                        ],
+                        add_link("devices", record_id, "Add device"),
+                    )
+                    owner = db.execute(
+                        "SELECT name FROM companies WHERE source_id=?", (rack["company_id"],)
+                    ).fetchone()
+                    title, subtitle = rack["name"], site["address1"]
+                    crumbs += " / " + escape(title)
+                    facts = [
+                        ("Site", site["address1"]),
+                        ("Owner", owner[0] if owner else ""),
+                        ("Site code", rack["site_code"]),
+                        ("Devices", str(len(devices))),
+                    ]
+                else:
+                    device_id = record_id if resource == "devices" else current["device_id"]
+                    device = self.record("devices", device_id)
+                    device_link = link("devices", device_id, device["name"])
+                    circuits = self.related_circuits(device_id)
+                    ports = db.execute(
+                        "SELECT source_id,name,connector_type,vlan,ip_address FROM ports "
+                        "WHERE device_id=? ORDER BY name",
+                        (device_id,),
+                    ).fetchall()
+
+                    def circuit_links(port_id: str) -> str:
+                        matches = circuits.get(port_id, [])
+                        return (
+                            ", ".join(
+                                '<a href="/admin/manage?'
+                                + escape(
+                                    urlencode({"resource": "circuits", "id": item["circuit_id"]})
+                                )
+                                + '">'
+                                + escape(item["circuit_name"])
+                                + "</a>"
+                                for item in matches
+                            )
+                            or "—"
+                        )
+
+                    if resource == "devices":
+                        children = section(
+                            "Ports",
+                            ("Port", "Connector", "VLAN", "IP address", "Circuits"),
+                            [
+                                row(
+                                    link("ports", port["source_id"], port["name"]),
+                                    escape(port["connector_type"] or "—"),
+                                    escape(port["vlan"] or "—"),
+                                    escape(port["ip_address"] or "—"),
+                                    circuit_links(port["source_id"]),
+                                )
+                                for port in ports
+                            ],
+                            add_link("ports", device_id, "Add port"),
+                        )
+                        distinct = {
+                            item["circuit_id"]: item["circuit_name"]
+                            for matches in circuits.values()
+                            for item in matches
+                        }
+                        children += section(
+                            "Circuits",
+                            ("Circuit",),
+                            [
+                                row(
+                                    '<a href="/admin/manage?'
+                                    + escape(urlencode({"resource": "circuits", "id": key}))
+                                    + '">'
+                                    + escape(name)
+                                    + "</a>"
+                                )
+                                for key, name in sorted(distinct.items(), key=lambda item: item[1])
+                            ],
+                        )
+                        owner = db.execute(
+                            "SELECT name FROM companies WHERE source_id=?",
+                            (device["company_id"],),
+                        ).fetchone()
+                        title, subtitle = device["name"], rack["name"] + " / " + site["address1"]
+                        crumbs += " / " + escape(title)
+                        facts = [
+                            ("Type", device["type"]),
+                            ("Owner", owner[0] if owner else ""),
+                            ("Management IP", device["management_ip"]),
+                            ("Rack", rack["name"]),
+                            ("Site", site["address1"]),
+                            ("Ports", str(len(ports))),
+                            ("Circuits", str(len(distinct))),
+                        ]
+                    else:
+                        title, subtitle = current["name"], device["name"]
+                        crumbs += " / " + device_link + " / " + escape(title)
+                        children = section(
+                            "Circuits",
+                            ("Circuit",),
+                            [row(circuit_links(record_id))] if record_id in circuits else [],
+                        )
+                        facts = [
+                            ("Device", device["name"]),
+                            ("Connector", current["connector_type"]),
+                            ("VLAN", current["vlan"]),
+                            ("IP address", current["ip_address"]),
+                        ]
+        summary = "".join(
+            f"<div><dt>{escape(label)}</dt><dd>{escape(value or '—')}</dd></div>"
+            for label, value in facts
+        )
+        return (
+            '<nav class="managed-breadcrumbs" aria-label="Inventory path">'
+            + crumbs
+            + '</nav><div class="managed-detail-header"><div>'
+            f'<p class="managed-eyebrow">{escape(SINGULAR[resource])} detail</p>'
+            f"<h2>{escape(title)}</h2><p>{escape(subtitle)}</p></div>"
+            '<a class="managed-create-link" href="/admin/manage?'
+            + escape(urlencode({"resource": resource, "id": record_id}))
+            + '">Edit details</a></div>'
+            f'<dl class="managed-detail-facts">{summary}</dl>' + children
+        )
+
+    def page(
+        self,
+        resource: str,
+        csrf: str,
+        record_id: str = "",
+        order_id: str = "",
+        view: str = "",
+        parent_id: str = "",
+    ) -> str:
         self._resource(resource)
+        if record_id and view == "detail":
+            return self.detail_page(resource, record_id)
         current = self.record(resource, record_id) if record_id else {}
         if resource == "circuits" and not record_id and order_id:
             order = self.record("service_orders", order_id)
@@ -430,6 +690,11 @@ class ManagedInventory:
                 "service_order_id": order_id,
                 "service_id": order["service_id"],
             }
+        if not record_id and parent_id and resource in {"racks", "devices", "ports"}:
+            parent_kind = {"racks": "locations", "devices": "racks", "ports": "devices"}[resource]
+            self.record(parent_kind, parent_id)
+            field = {"racks": "location_id", "devices": "rack_id", "ports": "device_id"}[resource]
+            current[field] = parent_id
         base = "/admin/orders" if resource == "service_orders" else "/admin/manage"
 
         def tab_url(kind: str) -> str:
@@ -453,7 +718,11 @@ class ManagedInventory:
                     urlencode(
                         {"id": row["source_id"]}
                         if resource == "service_orders"
-                        else {"resource": resource, "id": row["source_id"]}
+                        else {
+                            "resource": resource,
+                            "id": row["source_id"],
+                            **({"view": "detail"} if resource in DETAIL_RESOURCES else {}),
+                        }
                     )
                 )
                 + '">'

@@ -1,6 +1,8 @@
+import json
 import os
 import re
 import sqlite3
+from html import escape as html_escape
 from pathlib import Path
 
 import pytest
@@ -94,6 +96,65 @@ def test_build_and_edit_complete_local_inventory(tmp_path: Path) -> None:
     assert "QCIX-1 updated" in managed.page("circuits", "csrf")
     assert "Ordered route" in managed.page("circuits", "csrf", circuit)
     assert "QCIX-1 updated" in managed.page("service_orders", "csrf", order)
+
+
+def test_site_rack_device_details_show_children_and_circuits(tmp_path: Path) -> None:
+    managed = inventory(tmp_path)
+    company = managed.save("companies", values("companies", name="QCIX"))
+    site = managed.save(
+        "locations",
+        values(
+            "locations",
+            address1="2814 North Clark Street",
+            city="Davenport",
+            state="IA",
+        ),
+    )
+    rack = managed.save(
+        "racks",
+        values(
+            "racks",
+            name="RR109",
+            location_id=site,
+            company_id=company,
+        ),
+    )
+    device = managed.save(
+        "devices",
+        values(
+            "devices",
+            name="QCIX-SW3",
+            rack_id=rack,
+            company_id=company,
+            management_ip="192.0.2.4",
+        ),
+    )
+    port_a = managed.save("ports", values("ports", name="Ethernet1", device_id=device))
+    port_z = managed.save("ports", values("ports", name="Ethernet2", device_id=device))
+    order = managed.save("service_orders", values("service_orders", company_id=company))
+    circuit = managed.save(
+        "circuits",
+        values(
+            "circuits",
+            name="QCIX-CID-1",
+            service_order_id=order,
+            port_a_id=port_a,
+            port_z_id=port_z,
+        ),
+    )
+    site_html = managed.page("locations", "csrf", site, view="detail")
+    assert "RR109" in site_html and "Davenport" in site_html
+    assert html_escape(ManagedInventory.detail_url("racks", rack)) in site_html
+    rack_html = managed.page("racks", "csrf", rack, view="detail")
+    assert "QCIX-SW3" in rack_html
+    assert html_escape(ManagedInventory.detail_url("devices", device)) in rack_html
+    device_html = managed.page("devices", "csrf", device, view="detail")
+    assert "192.0.2.4" in device_html
+    assert "Ethernet1" in device_html and "Ethernet2" in device_html
+    assert "QCIX-CID-1" in device_html
+    assert f"id={circuit}" in device_html
+    assert "QCIX-CID-1" in managed.page("ports", "csrf", port_a, view="detail")
+    assert f'value="{device}" selected' in managed.page("ports", "csrf", parent_id=device)
 
 
 def test_order_can_create_circuit_before_endpoints_are_known(tmp_path: Path) -> None:
@@ -269,7 +330,29 @@ def test_platform_mode_is_opt_in_and_admin_forms_create_sites(tmp_path: Path) ->
         password_env_var=None,
         tls_ca_path=None,
         timeout_seconds=10,
-        mapping_json="{}",
+        mapping_json=json.dumps(
+            {
+                "resources": {
+                    "locations": {
+                        "table": "locations",
+                        "columns": {
+                            "source_id": "source_id",
+                            "address1": "address1",
+                            "city": "city",
+                            "state": "state",
+                        },
+                    },
+                    "racks": {
+                        "table": "racks",
+                        "columns": {
+                            "source_id": "source_id",
+                            "name": "name",
+                            "location_id": "location_id",
+                        },
+                    },
+                }
+            }
+        ),
         enabled=True,
     )
     app.state.admin_store.save("source", {"name": "QCIX inventory"})
@@ -321,6 +404,17 @@ def test_platform_mode_is_opt_in_and_admin_forms_create_sites(tmp_path: Path) ->
         assert saved.status_code == 303
         assert "QCIX Downtown" in browser.get("/admin/manage").text
         assert len(managed.rows("locations")) == 1
+        browse = browser.get("/admin/inventory?resource=locations")
+        assert browse.status_code == 200
+        record_url = (
+            re.search(r'href="([^"]*record=location_[a-f0-9]{24}[^"]*)"', browse.text)
+            .group(1)
+            .replace("&amp;", "&")
+        )
+        detail_redirect = browser.get(record_url, follow_redirects=False)
+        assert detail_redirect.status_code == 303
+        assert "view=detail" in detail_redirect.headers["location"]
+        assert "QCIX Downtown" in browser.get(detail_redirect.headers["location"]).text
         assert browser.get("/admin/orders").status_code == 200
         company = managed.save("companies", values("companies", name="QCIX"))
         created_order = browser.post(

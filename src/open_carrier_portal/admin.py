@@ -50,12 +50,14 @@ from open_carrier_portal.interactions import (
     interaction_meta,
     logs_markup,
 )
+from open_carrier_portal.inventory_reader import KINDS as INVENTORY_KINDS
 from open_carrier_portal.live_contract import CircuitPage, CircuitQuery, InventoryQuery
 from open_carrier_portal.local_circuits import (
     circuit_detail,
     circuit_list,
     circuit_search,
     circuits_url,
+    local_namespace,
     read_local_circuits,
 )
 from open_carrier_portal.local_inventory import (
@@ -65,6 +67,7 @@ from open_carrier_portal.local_inventory import (
     local_inventory,
 )
 from open_carrier_portal.managed_inventory import FIELDS as MANAGED_FIELDS
+from open_carrier_portal.managed_inventory import DETAIL_RESOURCES
 from open_carrier_portal.managed_inventory import ManagedInventory
 from open_carrier_portal.models import ConnectorIdentity
 from open_carrier_portal.owner_access import approve_owner_source
@@ -2880,6 +2883,8 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                         ),
                         session["csrf"], request.query_params.get("id", ""),
                         request.query_params.get("order_id", ""),
+                        request.query_params.get("view", ""),
+                        request.query_params.get("parent_id", ""),
                     )
                 )
             except ValueError as exc:
@@ -2927,6 +2932,21 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
             try:
                 async with asyncio.timeout(20):
                     view = await local_inventory(repository, settings, profile, browse)
+                if (
+                    platform_enabled() and view.selected
+                    and view.selected.resource in DETAIL_RESOURCES
+                    and profile.driver == "sqlite"
+                    and Path(profile.database_name).resolve() == managed_inventory().path
+                ):
+                    source_id = repository.source_resource_id(
+                        view.selected.id, local_namespace(profile),
+                        INVENTORY_KINDS[view.selected.resource],
+                    )
+                    if source_id is not None:
+                        return RedirectResponse(
+                            ManagedInventory.detail_url(view.selected.resource, source_id),
+                            status_code=303,
+                        )
                 content = inventory_content(profile, browse, view, None, False)
                 if view.selected and view.selected.resource in {"devices", "ports"}:
                     try:
