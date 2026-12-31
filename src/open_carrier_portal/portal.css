@@ -108,6 +108,12 @@ tbody tr:hover { background: #f0f5f4; }
 .managed-route { margin-top: 20px; }
 .builder-columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); }
 .builder-columns .route-controls { flex-wrap: wrap; }
+#builder-queue li { cursor: grab; flex-wrap: wrap; }
+#builder-queue li:active { cursor: grabbing; }
+#builder-queue .route-controls { flex-basis: 100%; }
+.builder-columns details { padding: 10px 0; min-width: 0; }
+.builder-columns summary { cursor: pointer; color: var(--portal-teal); font-weight: 600; }
+.builder-columns details[open] summary { margin-bottom: 12px; }
 .builder-columns .route-add { min-width: 0; border: 0; padding: 0; }
 .builder-columns .route-add label { min-width: 0; }
 .builder-columns .route-add button { padding: 9px 14px; }

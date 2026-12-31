@@ -134,3 +134,11 @@ CREATE INDEX IF NOT EXISTS idx_racks_location ON racks(location_id);
 CREATE INDEX IF NOT EXISTS idx_devices_rack ON devices(rack_id);
 CREATE INDEX IF NOT EXISTS idx_ports_device ON ports(device_id);
 CREATE INDEX IF NOT EXISTS idx_circuits_layout ON circuits(circuit_layout_id);
+
+CREATE TABLE IF NOT EXISTS route_connections (
+    layout_id TEXT NOT NULL REFERENCES circuit_layouts(source_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL, source_id TEXT UNIQUE NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('Patch','PW')),
+    a TEXT NOT NULL REFERENCES ports(source_id), b TEXT NOT NULL REFERENCES ports(source_id),
+    pwid TEXT NOT NULL, PRIMARY KEY(layout_id,position)
+);

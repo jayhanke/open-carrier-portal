@@ -442,7 +442,8 @@ def create_admin_app(
         )
 
     def platform_enabled() -> bool:
-        return store.get("platform").get("enabled") == "yes"
+        flags = store.get("platform")
+        return flags.get("enabled") == "yes" or flags.get("editing") == "yes"
 
     def managed_inventory() -> ManagedInventory:
         name = settings.source_database_profile or store.get("source").get("name", "")
@@ -1342,7 +1343,10 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                 + form(
                     "platform-mode", csrf,
                     '<label><input type="checkbox" name="enabled" value="yes"'
-                    + (' checked' if platform_enabled() else '')
+                    + (' checked' if store.get("platform").get("enabled") == "yes" else '')
+                    + '> Use OCP as the main inventory source</label>'
+                    + '<label><input type="checkbox" name="editing" value="yes"'
+                    + (' checked' if store.get("platform").get("editing") == "yes" else '')
                     + '> Enable pages to create and edit local inventory</label>',
                     "Save platform mode",
                 )
@@ -3300,9 +3304,11 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                 return RedirectResponse("/admin/login", status_code=303)
             if action == "platform-mode":
                 enabled = text(data, "enabled", required=False) == "yes"
-                if enabled:
+                editing = text(data, "editing", required=False) == "yes"
+                if enabled or editing:
                     await run_in_threadpool(managed_inventory)
-                store.save("platform", {"enabled": "yes" if enabled else "no"})
+                store.save("platform", {"enabled": "yes" if enabled else "no",
+                                        "editing": "yes" if editing else "no"})
                 store.audit(session["username"], "platform.mode.updated")
                 return RedirectResponse("/admin/setup", status_code=303)
             if action == "platform-save":
@@ -3338,7 +3344,9 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                 item_id = text(data, "item_id", required=False)
                 await run_in_threadpool(
                     lambda: managed_inventory().route_action(
-                        circuit_id, route_action, port_id, item_id
+                        circuit_id, route_action, port_id, item_id,
+                        text(data, "other", required=False), text(data, "pwid", required=False),
+                        text(data, "order", required=False),
                     )
                 )
                 store.audit(session["username"], "platform.circuit.route.updated")

@@ -118,3 +118,26 @@
     }
   }, 30000);
 })();
+document.addEventListener("DOMContentLoaded", () => {
+  const queue = document.getElementById("builder-queue");
+  const order = document.getElementById("route-order");
+  if (!queue || !order) return;
+  let moving;
+  queue.addEventListener("dragstart", event => {
+    moving = event.target.closest("li[data-key]");
+    if (moving) event.dataTransfer.setData("text/plain", moving.dataset.key);
+  });
+  queue.addEventListener("dragover", event => {
+    if (moving) event.preventDefault();
+  });
+  queue.addEventListener("drop", event => {
+    const target = event.target.closest("li[data-key]");
+    if (!moving || !target || target === moving) return;
+    event.preventDefault();
+    const box = target.getBoundingClientRect();
+    target[event.clientY > box.top + box.height / 2 ? "after" : "before"](moving);
+    order.value = Array.from(queue.children, row => row.dataset.key).join(",");
+    order.form.requestSubmit();
+  });
+  queue.addEventListener("dragend", () => { moving = null; });
+});

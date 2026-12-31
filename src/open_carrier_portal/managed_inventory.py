@@ -156,6 +156,13 @@ class ManagedInventory:
                     "circuit_id TEXT PRIMARY KEY REFERENCES circuits(source_id) ON DELETE CASCADE,"
                     "items TEXT NOT NULL)"
                 )
+                db.execute("""CREATE TABLE IF NOT EXISTS route_connections (
+    layout_id TEXT NOT NULL REFERENCES circuit_layouts(source_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL, source_id TEXT UNIQUE NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('Patch','PW')),
+    a TEXT NOT NULL REFERENCES ports(source_id), b TEXT NOT NULL REFERENCES ports(source_id),
+    pwid TEXT NOT NULL, PRIMARY KEY(layout_id,position)
+);""")
                 for resource, fields in FIELDS.items():
                     columns = {row["name"] for row in db.execute(f"PRAGMA table_info({resource})")}
                     expected = {"source_id"} | {
@@ -334,6 +341,11 @@ class ManagedInventory:
                 if record_id:
                     old = self.record(resource, record_id)
                     if resource == "circuits":
+                        if (cleaned["port_a_id"], cleaned["port_z_id"]) != (old["port_a_id"], old["port_z_id"]) and (
+                            db.execute("SELECT 1 FROM route_drafts WHERE circuit_id=?", (record_id,)).fetchone()
+                            or db.execute("SELECT 1 FROM route_connections WHERE layout_id=?", (old["circuit_layout_id"],)).fetchone()
+                        ):
+                            raise ValueError("Change endpoints in the builder draft")
                         middle_ports = {
                             row[0]
                             for row in db.execute(
@@ -407,54 +419,119 @@ class ManagedInventory:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def route_action(
-        self, circuit_id: str, action: str, port_id: str = "", item_id: str = ""
-    ) -> None:
+    def _path(self, db, circuit, draft=None):
+        data = json.loads(draft[0]) if draft else None
+        if isinstance(data, dict):
+            return data["queue"]
+        layout = circuit["circuit_layout_id"]
+        middle = data if data is not None else [dict(r) for r in db.execute(
+            "SELECT source_id,item_source_id FROM circuit_layout_items "
+            "WHERE circuit_layout_id=? ORDER BY position", (layout,)
+        )]
+        for side, index in (("a", 0), ("z", len(middle) + 1)):
+            port = circuit[f"port_{side}_id"]
+            if port:
+                middle.insert(index, {"source_id": side, "item_source_id": port})
+        for row in db.execute("SELECT * FROM route_connections WHERE layout_id=? ORDER BY position",
+                              (layout,)):
+            middle.insert(row["position"], dict(row))
+        return middle
+
+    def route_action(self, circuit_id, action, port_id="", item_id="", other="", pwid="", order=""):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             circuit = self.record("circuits", circuit_id)
             layout = circuit["circuit_layout_id"]
-            draft = db.execute(
-                "SELECT items FROM route_drafts WHERE circuit_id=?", (circuit_id,)
-            ).fetchone()
-            if action == "start":
-                if draft is None:
-                    items = [dict(r) for r in db.execute(
-                        "SELECT source_id,item_source_id FROM circuit_layout_items "
-                        "WHERE circuit_layout_id=? ORDER BY position", (layout,)
-                    )]
-                    db.execute("INSERT INTO route_drafts VALUES (?,?)", (circuit_id, json.dumps(items)))
-                return
-            if draft is None:
+            draft = db.execute("SELECT items FROM route_drafts WHERE circuit_id=?",
+                               (circuit_id,)).fetchone()
+            if not draft and action != "start":
                 raise ValueError("Start a draft before editing the path")
-            items = json.loads(draft[0])
-            endpoints = {circuit["port_a_id"], circuit["port_z_id"]}
+            items = self._path(db, circuit, draft)
+            ids = [r["source_id"] for r in items]
+
+            def port(value):
+                if not db.execute("SELECT 1 FROM ports WHERE source_id=?", (value,)).fetchone():
+                    raise ValueError("Choose an existing port")
+                return {"source_id": str(uuid.uuid4()), "item_source_id": value}
+
+            if action == "commit":
+                values = [r.get("item_source_id") for r in items]
+                if len(values) < 2 or not values[0] or not values[-1]:
+                    raise ValueError("Start and end the queue with two distinct ports")
+                for i, row in enumerate(items):
+                    if row.get("kind"):
+                        if values[i-1] != row["a"] or values[i+1] != row["b"]:
+                            raise ValueError("Place each connection immediately between its A and B ports")
+                    else:
+                        port(values[i])
+                db.execute("DELETE FROM route_connections WHERE layout_id=?", (layout,))
+                db.execute("DELETE FROM circuit_layout_items WHERE circuit_layout_id=?", (layout,))
+                db.execute("UPDATE circuit_layouts SET port_a_id=?,port_z_id=? WHERE source_id=?",
+                           (values[0], values[-1], layout))
+                for i, row in enumerate(items[1:-1], 1):
+                    if row.get("kind"):
+                        db.execute("INSERT INTO route_connections VALUES (?,?,?,?,?,?,?)",
+                                   (layout, i, row["source_id"], row["kind"], row["a"], row["b"], row["pwid"]))
+                    else:
+                        db.execute("INSERT INTO circuit_layout_items VALUES (?,?,?,'Port',?)",
+                                   (str(uuid.uuid4()) if row["source_id"] in {"a", "z"} else row["source_id"], layout, i, values[i]))
+                db.execute("DELETE FROM circuit_port_links WHERE circuit_id=? AND link_type='endpoint'",
+                           (circuit_id,))
             if action in {"commit", "discard"}:
-                if action == "commit":
-                    if any(item["item_source_id"] in endpoints for item in items):
-                        raise ValueError("Remove endpoint ports from the draft queue first")
-                    db.execute("DELETE FROM circuit_layout_items WHERE circuit_layout_id=?", (layout,))
-                    db.executemany(
-                        "INSERT INTO circuit_layout_items "
-                        "(source_id,circuit_layout_id,position,item_type,item_source_id) "
-                        "VALUES (?,?,?,'Port',?)",
-                        [(item["source_id"], layout, i, item["item_source_id"])
-                         for i, item in enumerate(items, 1)],
-                    )
                 db.execute("DELETE FROM route_drafts WHERE circuit_id=?", (circuit_id,))
                 return
-            if action == "add":
-                if port_id in endpoints:
-                    raise ValueError("The endpoints are already part of this route")
-                if any(item["item_source_id"] == port_id for item in items):
-                    raise ValueError("This port is already in the route")
-                if not db.execute("SELECT 1 FROM ports WHERE source_id=?", (port_id,)).fetchone():
-                    raise ValueError("Choose an existing port")
-                items.append({"source_id": str(uuid.uuid4()), "item_source_id": port_id})
-            else:
-                ids = [item["source_id"] for item in items]
-                if item_id not in ids:
-                    raise ValueError("Route step not found")
+            if action == "start":
+                pass
+            elif action == "reorder":
+                keys = order.split(",")
+                if sorted(keys) != sorted(ids):
+                    raise ValueError("Queue changed. Reload the draft")
+                by_id = dict(zip(ids, items))
+                items = [by_id[k] for k in keys]
+            elif action == "add":
+                items.insert(-1 if len(items) >= 2 else len(items), port(port_id))
+            elif action == "ends":
+                first, last = port(port_id), port(other)
+                if items and (items[0].get("kind") or items[-1].get("kind")):
+                    raise ValueError("Move connections between ports first")
+                items = [first, *items[1:-1], last]
+                for i, row in enumerate(items):
+                    if row.get("kind") and i == 1:
+                        row["a"] = port_id
+                    if row.get("kind") and i == len(items)-2:
+                        row["b"] = other
+            elif action in {"Patch", "PW", "replace"}:
+                left, right = port(port_id), port(other)
+                if port_id == other:
+                    raise ValueError("Choose distinct connection ports")
+                if action == "replace":
+                    if item_id not in ids or not items[ids.index(item_id)].get("kind"):
+                        raise ValueError("Choose a connection")
+                    i = ids.index(item_id)
+                    action = items[i]["kind"]
+                    if i == 0 or i+1 >= len(items) or any(items[j].get("kind") for j in (i-1,i+1)):
+                        raise ValueError("Restore adjacent ports before replacing this connection")
+                    items[i-1:i+2] = [left, right]
+                    if i >= 2 and items[i-2].get("kind"):
+                        items[i-2]["b"] = port_id
+                    if i+1 < len(items) and items[i+1].get("kind"):
+                        items[i+1]["a"] = other
+                if action == "PW" and (not pwid or len(pwid)>120):
+                    raise ValueError("Enter a pseudowire ID of up to 120 characters")
+                values = [r.get("item_source_id") for r in items]
+                if port_id not in values:
+                    if other in values:
+                        items.insert(values.index(other), left)
+                    else:
+                        items.append(left)
+                i = next(i for i,r in enumerate(items) if r.get("item_source_id")==port_id)
+                if other not in values:
+                    items.insert(i+1, right)
+                if i+1 >= len(items) or items[i+1].get("item_source_id") != other:
+                    raise ValueError("Choose consecutive ports in queue order")
+                items.insert(i+1, dict(source_id=str(uuid.uuid4()),kind=action,a=port_id,b=other,
+                                       pwid=pwid if action=="PW" else ""))
+            elif item_id in ids:
                 index = ids.index(item_id)
                 if action == "remove":
                     items.pop(index)
@@ -464,8 +541,13 @@ class ManagedInventory:
                         items[index], items[target] = items[target], items[index]
                 else:
                     raise ValueError("Unknown route action")
-            db.execute("UPDATE route_drafts SET items=? WHERE circuit_id=?",
-                       (json.dumps(items), circuit_id))
+            else:
+                raise ValueError("Route step not found")
+            ports = [r["item_source_id"] for r in items if not r.get("kind")]
+            if len(ports) != len(set(ports)):
+                raise ValueError("This port is already in the route")
+            db.execute("INSERT OR REPLACE INTO route_drafts VALUES (?,?)",
+                       (circuit_id, json.dumps({"queue": items})))
 
     @staticmethod
     def detail_url(resource: str, record_id: str) -> str:
@@ -892,7 +974,6 @@ class ManagedInventory:
                 + '">+ Create circuit for this order</a></section>'
             )
         if resource == "circuits" and record_id:
-            committed = self.route(record_id)
             with self.connect() as db:
                 draft = db.execute("SELECT items FROM route_drafts WHERE circuit_id=?",
                                    (record_id,)).fetchone()
@@ -908,43 +989,26 @@ class ManagedInventory:
                     "JOIN ports p ON p.source_id=l.port_id JOIN devices d ON d.source_id=p.device_id "
                     "WHERE l.circuit_id=? ORDER BY d.name,p.name", (record_id,)
                 ).fetchall()
-            steps = json.loads(draft[0]) if draft else []
+                steps = self._path(db, current, draft) if draft else []
+                live = self._path(db, current)
+            ports = {r["source_id"]: r["name"] for r in self.rows("ports")}
 
-            def step(label: str, detail: str, controls: str = "") -> str:
+            def picker(name, label, value=""):
+                options = "".join(
+                    f'<option value="{escape(k)}"{" selected" if k == value else ""}>{escape(v)}</option>'
+                    for k,v in ports.items()
+                )
+                return (f'<label>{label}<select required name="{name}">'
+                        f'<option value="">Choose port</option>{options}</select></label>')
+
+            def step(label, detail, controls="", key=""):
+                drag = f' draggable="true" data-key="{escape(key)}"' if key else ""
                 return (
-                    '<li class="route-step"><span class="route-dot"></span>'
+                    f'<li class="route-step"{drag}><span class="route-dot"></span>'
                     f"<div><strong>{escape(label)}</strong><span>{escape(detail)}</span></div>"
                     f'<div class="route-controls">{controls}</div></li>'
                 )
 
-            ports = {row["source_id"]: row["name"] for row in self.rows("ports")}
-            route_html = step("A end", ports.get(current["port_a_id"], "To be assigned"))
-            for index, item in enumerate(steps):
-                controls = "".join(
-                    '<form method="post" action="/admin/platform-route">'
-                    f'<input type="hidden" name="csrf" value="{escape(csrf)}">'
-                    f'<input type="hidden" name="circuit_id" value="{escape(record_id)}">'
-                    f'<input type="hidden" name="item_id" value="{escape(item["source_id"])}">'
-                    f'<input type="hidden" name="action" value="{action}">'
-                    f'<button type="submit" aria-label="{escape(title)}">{symbol}</button></form>'
-                    for action, title, symbol in (
-                        *([("up", "Move step up", "↑")] if index else []),
-                        *([("down", "Move step down", "↓")] if index < len(steps) - 1 else []),
-                        ("remove", "Remove step", "×"),
-                    )
-                )
-                route_html += step(
-                    f"Step {index + 1}",
-                    ports.get(item["item_source_id"], "Missing port"),
-                    controls,
-                )
-            route_html += step("Z end", ports.get(current["port_z_id"], "To be assigned"))
-            options = '<option value="">Choose an intermediate port</option>' + "".join(
-                f'<option value="{escape(row["source_id"])}">{escape(row["name"])}</option>'
-                for row in self.rows("ports")
-                if row["source_id"] not in {current["port_a_id"], current["port_z_id"]}
-                and row["source_id"] not in {item["item_source_id"] for item in steps}
-            )
             def action_form(action: str, label: str, fields: str = "") -> str:
                 return (
                     '<form class="route-add" method="post" action="/admin/platform-route">'
@@ -954,31 +1018,72 @@ class ManagedInventory:
                     f'{fields}<button type="submit">{label}</button></form>'
                 )
 
-            path = step("Port A", ports.get(current["port_a_id"], "To be assigned"))
-            for i, item in enumerate(committed, 1):
-                path += step(f"Port {i}", f"{item['site']} / {item['device']} / {item['port']}")
-            path += step("Port Z", ports.get(current["port_z_id"], "To be assigned"))
+            def render_path(rows, editable=False):
+                result = ""
+                for i, item in enumerate(rows):
+                    key = item["source_id"]
+                    kind = item.get("kind")
+                    controls = ""
+                    if editable:
+                        hidden = f'<input type="hidden" name="item_id" value="{escape(key)}">'
+                        if i:
+                            controls += action_form("up", "Move up", hidden)
+                        if i+1 < len(rows):
+                            controls += action_form("down", "Move down", hidden)
+                        controls += action_form("remove", "Remove", hidden)
+                        if kind:
+                            controls += "<details><summary>Replace</summary>" + action_form(
+                                "replace", "Replace in draft", hidden
+                                + picker("port_id", "Port A", item["a"])
+                                + picker("other", "Port B", item["b"])
+                                + (f'<label>PW ID<input required name="pwid" value="{escape(item["pwid"])}"></label>'
+                                   if kind == "PW" else "")
+                            ) + "</details>"
+                    if kind:
+                        label = "Patch" if kind == "Patch" else "Pseudowire " + item["pwid"]
+                        detail = ports.get(item["a"], "?") + " → " + ports.get(item["b"], "?")
+                    else:
+                        label = "Port A" if i == 0 and (editable or current["port_a_id"]) else "Port Z" if i == len(rows)-1 and (editable or current["port_z_id"]) else "Port"
+                        detail = ports.get(item["item_source_id"], "Missing port")
+                    result += step(label, detail, controls, key if editable else "")
+                return result
+
+            path = render_path(live)
+            if not current["port_a_id"]:
+                path = step("Port A", "To be assigned") + path
+            if not current["port_z_id"]:
+                path += step("Port Z", "To be assigned")
             patch_rows = "".join(
                 step(f"Patch {pid}", f"{device} / {port} - {remote or 'Unknown destination'}")
                 for port, device, pid, remote in patches
             )
-            queue = (
-                action_form("add", "Add Item", f'<label>Port<select name="port_id" required>{options}</select></label>')
-                + '<ol class="route-list">' + route_html + '</ol>'
-                + '<div class="route-controls">' + action_form("commit", "Commit Draft")
-                + action_form("discard", "Discard Draft") + '</div>'
-                if draft else action_form("start", "Start Draft")
-            )
+            queue = action_form("start", "Start Draft")
+            if draft:
+                first = steps[0].get("item_source_id") if steps else ""
+                last = steps[-1].get("item_source_id") if len(steps)>1 else ""
+                pair = picker("port_id", "Port A") + picker("other", "Port B")
+                queue = (
+                    action_form("ends", "Set endpoints", picker("port_id", "Port A", first)
+                                + picker("other", "Port Z", last))
+                    + '<details><summary>Add port</summary>' + action_form("add", "Add Item", picker("port_id", "Port")) + '</details>'
+                    + '<details><summary>Add patch</summary>' + action_form("Patch", "Create patch", pair) + '</details>'
+                    + '<details><summary>Add pseudowire</summary>'
+                    + action_form("PW", "Create pseudowire", pair + '<label>PW ID<input name="pwid" required maxlength="120"></label>') + '</details>'
+                    + '<ol class="route-list" id="builder-queue">' + render_path(steps, True) + '</ol>'
+                    + '<div hidden>' + action_form("reorder", "Reorder", '<input type="hidden" name="order" id="route-order">') + '</div>'
+                    + '<div class="route-controls">' + action_form("commit", "Commit Draft")
+                    + action_form("discard", "Discard Draft") + '</div>'
+                )
             route_html = (
                 '<section class="managed-route"><p class="managed-eyebrow">Circuit Builder</p>'
                 f'<h2>{escape(current["name"])}</h2>'
                 f'<p>{escape(info[0] or "")} &middot; SO {info[1] or "Unassigned"} &middot; '
                 f'{escape(current["description"])}</p><div class="managed-grid builder-columns">'
                 '<section><p class="managed-eyebrow">Draft Layout</p><h3>Builder Queue</h3>'
-                '<p>Draft changes apply to intermediate ports. Edit endpoints in circuit details.</p>'
+                '<p>Drag rows or use Move up and Move down. The first and last ports set A and Z.</p>'
                 + queue + '</section><section><p class="managed-eyebrow">Committed Layout</p>'
                 + f'<h3>Committed Path</h3><p>{escape(info[2] or "Service unassigned")} &middot; '
-                + f'{len(committed)} intermediate ports</p><ol class="route-list">{path}</ol>'
+                + f'{len(live)} items</p><ol class="route-list">{path}</ol>'
                 + ('<h3>Linked patches</h3><ul class="route-list">' + patch_rows + '</ul>' if patches else "")
                 + '</section></div></section>'
             )

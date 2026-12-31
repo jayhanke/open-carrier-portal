@@ -300,6 +300,25 @@ def test_circuit_route_uses_ordered_existing_ports(tmp_path: Path) -> None:
     managed.route_action(circuit, "add", port_id=ports[1])
     managed.route_action(circuit, "discard")
     assert len(managed.route(circuit)) == 1
+    managed.route_action(circuit, "start")
+    managed.route_action(circuit, "Patch", ports[0], other=ports[2])
+    managed.route_action(circuit, "PW", ports[2], other=ports[3], pwid="PW-44")
+    html = managed.page("circuits", "csrf", circuit)
+    keys = re.findall(r'data-key="([^"]+)"', html)
+    assert len(keys) == 5
+    managed.route_action(circuit, "reorder", order=",".join(reversed(keys)))
+    with pytest.raises(ValueError, match="immediately"):
+        managed.route_action(circuit, "commit")
+    managed.route_action(circuit, "reorder", order=",".join(keys))
+    managed.route_action(circuit, "ends", ports[1], other=ports[3])
+    assert managed.record("circuits", circuit)["port_a_id"] == ports[0]
+    managed.route_action(circuit, "commit")
+    assert managed.record("circuits", circuit)["port_a_id"] == ports[1]
+    assert "PW-44" in managed.page("circuits", "csrf", circuit)
+    managed.route_action(circuit, "start")
+    managed.route_action(circuit, "replace", ports[2], keys[3], ports[0], "PW-45")
+    managed.route_action(circuit, "commit")
+    assert managed.record("circuits", circuit)["port_z_id"] == ports[0]
 
 
 def test_manage_ports_shows_records_beyond_first_200(tmp_path: Path) -> None:
