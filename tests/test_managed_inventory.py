@@ -171,7 +171,12 @@ def test_site_rack_device_details_show_children_and_circuits(tmp_path: Path) -> 
     assert f"id={circuit}" in device_html
     port_html = managed.page("ports", "csrf", port_a, view="detail")
     assert "QCIX-CID-1" in port_html
-    assert f'value="{device}" selected' in managed.page("ports", "csrf", parent_id=device)
+    assert f'name="device_id" value="{device}"' in managed.page("ports", "csrf", parent_id=device)
+    assert f'name="location_id" value="{site}"' in site_html
+    assert f'name="rack_id" value="{rack}"' in rack_html
+    assert 'select name="rack_id"' not in rack_html
+    assert "Davenport, IA / RR109" in managed.page("devices", "csrf", device)
+    assert "Davenport, IA / RR109 / QCIX-SW3" in managed.page("ports", "csrf", port_a)
     second = managed.save(
         "devices",
         values(
@@ -483,6 +488,21 @@ def test_platform_mode_is_opt_in_and_admin_forms_create_sites(tmp_path: Path) ->
             follow_redirects=False,
         )
         assert saved.status_code == 303
+        detail = browser.get(saved.headers["location"])
+        for kind, parent_field, label in (
+            ("racks", "location_id", "Rack 109"),
+            ("devices", "rack_id", "Core switch"),
+            ("ports", "device_id", "Ethernet1"),
+        ):
+            assert detail.status_code == 200
+            parent = re.search(f'name="{parent_field}" value="([^"]+)"', detail.text).group(1)
+            detail = browser.post("/admin/platform-save", data={
+                "csrf": csrf, "resource": kind, "record_id": "",
+                **values(kind, name=label, **{parent_field: parent}),
+            }, follow_redirects=True)
+            assert label in detail.text
+        assert detail.url.params["resource"] == "devices"
+        assert "Add Port" in detail.text
         assert "QCIX Downtown" in browser.get("/admin/manage").text
         assert len(managed.rows("locations")) == 1
         browse = browser.get("/admin/inventory?resource=locations")

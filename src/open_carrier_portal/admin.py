@@ -3326,6 +3326,15 @@ padding:1rem;font-size:.85rem}}.mapper-preview{{overflow:auto;max-height:24rem}}
                     lambda: managed_inventory().save(resource, values, record_id)
                 )
                 store.audit(session["username"], "platform.inventory.saved")
+                if resource == "ports" and not record_id:
+                    return RedirectResponse(
+                        ManagedInventory.detail_url("devices", values["device_id"].strip()),
+                        status_code=303,
+                    )
+                if resource in {"locations", "racks", "devices", "ports"}:
+                    return RedirectResponse(
+                        ManagedInventory.detail_url(resource, saved_id), status_code=303
+                    )
                 return RedirectResponse(
                     ("/admin/orders?" if resource == "service_orders" else "/admin/manage?")
                     + urlencode(

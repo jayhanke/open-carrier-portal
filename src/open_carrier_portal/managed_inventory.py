@@ -89,6 +89,11 @@ SINGULAR = {
     "service_orders": "service order",
     "circuits": "circuit",
 }
+PARENTS = {
+    "racks": ("locations", "location_id"),
+    "devices": ("racks", "rack_id"),
+    "ports": ("devices", "device_id"),
+}
 DETAIL_RESOURCES = {"locations", "racks", "devices", "ports"}
 REQUIRED = {
     "companies": {"name"},
@@ -249,22 +254,28 @@ class ManagedInventory:
                     "FROM service_orders so JOIN companies co ON co.source_id=so.company_id "
                     "ORDER BY so.order_number DESC"
                 ).fetchall()
-            if resource == "ports":
+            if resource in DETAIL_RESOURCES:
+                site = ("COALESCE(l.address1, '') || COALESCE(', ' || NULLIF(l.city,''), '') "
+                        "|| COALESCE(', ' || NULLIF(l.state,''), '') "
+                        "|| COALESCE(' / Floor ' || NULLIF(l.floor,''), '') "
+                        "|| COALESCE(' / Suite ' || NULLIF(l.suite,''), '')")
+                label = site
+                tables = "locations l"
+                alias = "l"
+                for kind, child, join in (
+                    ("racks", "r", "r.location_id=l.source_id"),
+                    ("devices", "d", "d.rack_id=r.source_id"),
+                    ("ports", "p", "p.device_id=d.source_id"),
+                ):
+                    if resource == "locations":
+                        break
+                    tables += f" JOIN {kind} {child} ON {join}"
+                    label += f" || ' / ' || {child}.name"
+                    alias = child
+                    if resource == kind:
+                        break
                 return db.execute(
-                    "SELECT p.source_id, d.name || ' / ' || p.name AS name "
-                    "FROM ports p JOIN devices d ON d.source_id=p.device_id "
-                    "ORDER BY d.name, p.name"
-                ).fetchall()
-            if resource == "devices":
-                return db.execute(
-                    "SELECT d.source_id, l.address1 || ' / ' || d.name AS name "
-                    "FROM devices d JOIN racks r ON r.source_id=d.rack_id "
-                    "JOIN locations l ON l.source_id=r.location_id "
-                    "ORDER BY l.address1, d.name"
-                ).fetchall()
-            if resource == "locations":
-                return db.execute(
-                    "SELECT source_id, address1 AS name FROM locations ORDER BY address1"
+                    f"SELECT {alias}.source_id, {label} AS name FROM {tables} ORDER BY name COLLATE NOCASE"
                 ).fetchall()
             return db.execute(f"SELECT source_id, name FROM {resource} ORDER BY name").fetchall()
 
@@ -611,7 +622,80 @@ class ManagedInventory:
             result.setdefault((row["port_id"], row["circuit_id"]), []).append(dict(row))
         return result
 
-    def detail_page(self, resource: str, record_id: str) -> str:
+    def _inputs(self, resource, current, fixed=""):
+        inputs = ""
+        for name, label, related in FIELDS[resource]:
+            value = escape(current.get(name, ""))
+            required = " required" if name in REQUIRED[resource] else ""
+            if name == fixed:
+                inputs += f'<input type="hidden" name="{name}" value="{value}">'
+                continue
+            if related:
+                options = '<option value="">Choose ' + escape(label.lower()) + "</option>"
+                for row in self.rows(related):
+                    selected = " selected" if row["source_id"] == current.get(name) else ""
+                    options += (
+                        f'<option value="{escape(row["source_id"])}"{selected}>'
+                        f"{escape(row['name'])}</option>"
+                    )
+                inputs += (
+                    f'<label class="managed-field">{escape(label)}<select name="{name}"{required}>'
+                )
+                inputs += options + "</select></label>"
+            else:
+                if resource == "service_orders" and name == "status":
+                    choices = "".join(
+                        f'<option value="{status}"'
+                        + (" selected" if (current.get(name) or "Open") == status else "")
+                        + f">{status}</option>"
+                        for status in ("Open", "Delivered", "Closed", "Cancelled")
+                    )
+                    inputs += (
+                        f'<label class="managed-field">{escape(label)}'
+                        f'<select name="{name}">{choices}</select></label>'
+                    )
+                elif resource == "circuits" and name == "active":
+                    selected = current.get("active", "1")
+                    options = "".join(
+                        f'<option value="{value}"'
+                        + (" selected" if selected == value else "")
+                        + f">{text}</option>"
+                        for value, text in (("1", "Active"), ("0", "Inactive"))
+                    )
+                    inputs += (
+                        '<label class="managed-field">Status'
+                        f'<select name="active">{options}</select></label>'
+                    )
+                else:
+                    input_type = (
+                        "date"
+                        if resource == "service_orders"
+                        and name in {"open_date", "projected_delivery"}
+                        else "text"
+                    )
+                    inputs += (
+                        f'<label class="managed-field">{escape(label)}'
+                        f'<input type="{input_type}" name="{name}" value="{value}" '
+                        f'maxlength="500"{required}></label>'
+                    )
+        return inputs
+
+    def _create_here(self, kind, csrf, parent="", opened=False):
+        fixed = PARENTS[kind][1] if parent else ""
+        fields = self._inputs(kind, {fixed: parent}, fixed)
+        title = SINGULAR[kind].title()
+        return (
+            f'<details class="inventory-add" id="add-{kind}"{" open" if opened else ""}>'
+            f'<summary>+ Add {title}</summary>'
+            '<form method="post" action="/admin/platform-save">'
+            f'<input type="hidden" name="csrf" value="{escape(csrf)}">'
+            f'<input type="hidden" name="resource" value="{kind}">'
+            '<input type="hidden" name="record_id" value="">'
+            f'<div class="managed-fields">{fields}</div>'
+            f'<button type="submit">Create {title}</button></form></details>'
+        )
+
+    def detail_page(self, resource: str, record_id: str, csrf: str = "", opened: bool = False) -> str:
         if resource not in DETAIL_RESOURCES:
             raise ValueError("No detail page for this inventory type")
         current = self.record(resource, record_id)
@@ -632,13 +716,6 @@ class ManagedInventory:
                 f'<div class="managed-detail-section-head"><h3>{escape(title)}</h3>{action}</div>'
                 f'<div class="scroll"><table><thead><tr>{heading}</tr></thead>'
                 f"<tbody>{body}</tbody></table></div></section>"
-            )
-
-        def add_link(kind: str, parent: str, label: str) -> str:
-            return (
-                '<a class="managed-create-link" href="/admin/manage?'
-                + escape(urlencode({"resource": kind, "parent_id": parent}))
-                + f'">+ {escape(label)}</a>'
             )
 
         with self.connect() as db:
@@ -664,7 +741,7 @@ class ManagedInventory:
                         )
                         for rack in rack_rows
                     ],
-                    add_link("racks", record_id, "Add rack"),
+                    self._create_here("racks", csrf, record_id, opened),
                 )
                 title = site["address1"] or "Site"
                 subtitle = ", ".join(filter(None, (site["city"], site["state"])))
@@ -695,7 +772,7 @@ class ManagedInventory:
                     '<a href="/admin/manage?resource=locations">Sites</a> / '
                     + site_link
                     + " / "
-                    + rack_link
+                    + (escape(rack["name"]) if resource == "racks" else rack_link)
                 )
                 if resource == "racks":
                     devices = db.execute(
@@ -718,13 +795,12 @@ class ManagedInventory:
                             )
                             for device in devices
                         ],
-                        add_link("devices", record_id, "Add device"),
+                        self._create_here("devices", csrf, record_id, opened),
                     )
                     owner = db.execute(
                         "SELECT name FROM companies WHERE source_id=?", (rack["company_id"],)
                     ).fetchone()
                     title, subtitle = rack["name"], site["address1"]
-                    crumbs += " / " + escape(title)
                     facts = [
                         ("Site", site["address1"]),
                         ("Owner", owner[0] if owner else ""),
@@ -779,7 +855,7 @@ class ManagedInventory:
                                 for port in ports
                                 for item in (circuits.get(port["source_id"]) or [None])
                             ],
-                            add_link("ports", device_id, "Add port"),
+                            self._create_here("ports", csrf, device_id, opened),
                         )
                         distinct = {
                             item["circuit_id"]: item
@@ -850,8 +926,8 @@ class ManagedInventory:
         parent_id: str = "",
     ) -> str:
         self._resource(resource)
-        if record_id and view == "detail":
-            return self.detail_page(resource, record_id)
+        if record_id and view in {"detail", "add"}:
+            return self.detail_page(resource, record_id, csrf, view == "add")
         current = self.record(resource, record_id) if record_id else {}
         if resource == "circuits" and not record_id and order_id:
             order = self.record("service_orders", order_id)
@@ -859,11 +935,8 @@ class ManagedInventory:
                 "service_order_id": order_id,
                 "service_id": order["service_id"],
             }
-        if not record_id and parent_id and resource in {"racks", "devices", "ports"}:
-            parent_kind = {"racks": "locations", "devices": "racks", "ports": "devices"}[resource]
-            self.record(parent_kind, parent_id)
-            field = {"racks": "location_id", "devices": "rack_id", "ports": "device_id"}[resource]
-            current[field] = parent_id
+        if not record_id and parent_id and resource in PARENTS:
+            return self.detail_page(PARENTS[resource][0], parent_id, csrf, True)
         base = "/admin/orders" if resource == "service_orders" else "/admin/manage"
 
         def tab_url(kind: str) -> str:
@@ -879,6 +952,18 @@ class ManagedInventory:
             )
             + "</nav>"
         )
+        if resource in DETAIL_RESOURCES and record_id:
+            back = escape(self.detail_url(resource, record_id))
+            return (
+                f'<a href="{back}">Back to {SINGULAR[resource]}</a>'
+                f'<section class="managed-form"><h2>Edit {SINGULAR[resource]}</h2>'
+                '<form method="post" action="/admin/platform-save">'
+                f'<input type="hidden" name="csrf" value="{escape(csrf)}">'
+                f'<input type="hidden" name="resource" value="{resource}">'
+                f'<input type="hidden" name="record_id" value="{escape(record_id)}">'
+                f'<div class="managed-fields">{self._inputs(resource, current)}</div>'
+                '<button type="submit">Save changes</button></form></section>'
+            )
         items = self.rows(resource)
         listing = (
             "".join(
@@ -901,58 +986,28 @@ class ManagedInventory:
             )
             or "<tr><td>No records yet.</td></tr>"
         )
-        inputs = ""
-        for name, label, related in FIELDS[resource]:
-            value = escape(current.get(name, ""))
-            required = " required" if name in REQUIRED[resource] else ""
-            if related:
-                options = '<option value="">Choose ' + escape(label.lower()) + "</option>"
-                for row in self.rows(related):
-                    selected = " selected" if row["source_id"] == current.get(name) else ""
-                    options += (
-                        f'<option value="{escape(row["source_id"])}"{selected}>'
-                        f"{escape(row['name'])}</option>"
-                    )
-                inputs += (
-                    f'<label class="managed-field">{escape(label)}<select name="{name}"{required}>'
-                )
-                inputs += options + "</select></label>"
+        if resource in DETAIL_RESOURCES:
+            if resource == "locations":
+                create = self._create_here(resource, csrf)
             else:
-                if resource == "service_orders" and name == "status":
-                    choices = "".join(
-                        f'<option value="{status}"'
-                        + (" selected" if (current.get(name) or "Open") == status else "")
-                        + f">{status}</option>"
-                        for status in ("Open", "Delivered", "Closed", "Cancelled")
-                    )
-                    inputs += (
-                        f'<label class="managed-field">{escape(label)}'
-                        f'<select name="{name}">{choices}</select></label>'
-                    )
-                elif resource == "circuits" and name == "active":
-                    selected = current.get("active", "1")
-                    options = "".join(
-                        f'<option value="{value}"'
-                        + (" selected" if selected == value else "")
-                        + f">{text}</option>"
-                        for value, text in (("1", "Active"), ("0", "Inactive"))
-                    )
-                    inputs += (
-                        '<label class="managed-field">Status'
-                        f'<select name="active">{options}</select></label>'
-                    )
-                else:
-                    input_type = (
-                        "date"
-                        if resource == "service_orders"
-                        and name in {"open_date", "projected_delivery"}
-                        else "text"
-                    )
-                    inputs += (
-                        f'<label class="managed-field">{escape(label)}'
-                        f'<input type="{input_type}" name="{name}" value="{value}" '
-                        f'maxlength="500"{required}></label>'
-                    )
+                parent = PARENTS[resource][0]
+                links = "".join(
+                    '<li><a href="/admin/manage?'
+                    + escape(urlencode({"resource": parent, "id": r["source_id"], "view": "add"}))
+                    + f'#add-{resource}">{escape(r["name"])}</a></li>'
+                    for r in self.rows(parent)
+                )
+                create = (
+                    f'<details class="inventory-add"><summary>+ Add {SINGULAR[resource].title()}</summary>'
+                    f'<p>Choose a {SINGULAR[parent]}</p><ul>{links}</ul></details>'
+                    if links else f'<a href="{tab_url(parent)}">Add a {SINGULAR[parent]} first</a>'
+                )
+            return (
+                tabs + f'<section class="managed-detail-section"><h2>{LABELS[resource]}</h2>'
+                + create + '<div class="scroll"><table><thead><tr><th>Inventory path</th></tr></thead>'
+                + f'<tbody>{listing}</tbody></table></div></section>'
+            )
+        inputs = self._inputs(resource, current)
         guidance = {
             "companies": "Add the organizations that own equipment or receive service.",
             "locations": "Create the physical sites where your racks and devices live.",

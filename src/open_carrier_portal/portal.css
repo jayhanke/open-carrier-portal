@@ -158,6 +158,13 @@ tbody tr:hover { background: #f0f5f4; }
 .managed-detail-section-head { display: flex; align-items: center; justify-content: space-between;
   gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--portal-border); }
 .managed-detail-section h3 { margin: 0; color: var(--portal-teal); }
+.managed-detail-section > h2 { margin: 18px; }
+.inventory-add { padding: 12px 18px; background: #f8fafb; border-bottom: 1px solid var(--portal-border); }
+.inventory-add summary { cursor: pointer; color: var(--portal-teal); font-weight: 650; width: fit-content; }
+.inventory-add form { margin: 16px 0 0; }
+.inventory-add ul { list-style: none; padding: 0; max-height: 18rem; overflow: auto; }
+.inventory-add li a { display: block; padding: 10px; border-top: 1px solid var(--portal-border); }
+.inventory-add li a:hover { background: #e6f1f0; }
 .managed-detail-section .scroll { overflow: auto; }
 .managed-detail-section table { width: 100%; margin: 0; }
 .managed-detail-section th, .managed-detail-section td { padding: 10px 14px; text-align: left; }
