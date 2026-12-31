@@ -43,7 +43,6 @@ FIELDS: dict[str, tuple[tuple[str, str, str | None], ...]] = {
         ("owner_company_id", "Owner company", "companies"),
         ("connector_type", "Connector type", None),
         ("vlan", "VLAN", None),
-        ("nni", "NNI", None),
     ),
     "services": (
         ("name", "Service name", None),
@@ -139,6 +138,17 @@ class ManagedInventory:
                 db.execute(
                     "CREATE INDEX IF NOT EXISTS idx_circuit_port_links_port "
                     "ON circuit_port_links(port_id)"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS circuit_patch_links ("
+                    "circuit_id TEXT NOT NULL REFERENCES circuits(source_id) ON DELETE CASCADE, "
+                    "port_id TEXT NOT NULL REFERENCES ports(source_id), "
+                    "patch_id TEXT NOT NULL, patch_type TEXT, remote_ports TEXT, "
+                    "PRIMARY KEY (circuit_id,port_id,patch_id))"
+                )
+                db.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_circuit_patch_links_port "
+                    "ON circuit_patch_links(port_id)"
                 )
                 for resource, fields in FIELDS.items():
                     columns = {row["name"] for row in db.execute(f"PRAGMA table_info({resource})")}
@@ -315,8 +325,6 @@ class ManagedInventory:
                     if not cleaned["service_id"]:
                         cleaned["service_id"] = order["service_id"] or ""
                     columns.append("billing_company_id")
-                if resource == "ports" and cleaned["nni"] not in {"", "0", "1"}:
-                    raise ValueError("Choose a valid NNI value")
                 if record_id:
                     old = self.record(resource, record_id)
                     if resource == "circuits":
@@ -453,7 +461,7 @@ class ManagedInventory:
         with self.connect() as db:
             rows = db.execute(
                 "SELECT DISTINCT refs.port_id,c.source_id AS circuit_id,"
-                "c.name AS circuit_name,c.active,co.name AS billing_company "
+                "c.name AS circuit_name,c.description,c.active,co.name AS billing_company "
                 "FROM (SELECT p.source_id AS port_id,c.source_id AS circuit_id "
                 "FROM ports p JOIN circuit_layouts l "
                 "ON l.port_a_id=p.source_id OR l.port_z_id=p.source_id "
@@ -472,6 +480,18 @@ class ManagedInventory:
         result: dict[str, list[dict[str, str]]] = {}
         for row in rows:
             result.setdefault(row["port_id"], []).append(dict(row))
+        return result
+
+    def related_patches(self, device_id: str) -> dict[tuple[str, str], list[dict[str, str]]]:
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT l.port_id,l.circuit_id,l.patch_id,l.patch_type,l.remote_ports "
+                "FROM circuit_patch_links l JOIN ports p ON p.source_id=l.port_id "
+                "WHERE p.device_id=? ORDER BY l.patch_id", (device_id,)
+            ).fetchall()
+        result: dict[tuple[str, str], list[dict[str, str]]] = {}
+        for row in rows:
+            result.setdefault((row["port_id"], row["circuit_id"]), []).append(dict(row))
         return result
 
     def detail_page(self, resource: str, record_id: str) -> str:
@@ -599,27 +619,21 @@ class ManagedInventory:
                     device = self.record("devices", device_id)
                     device_link = link("devices", device_id, device["name"])
                     circuits = self.related_circuits(device_id)
+                    patches = self.related_patches(device_id)
                     ports = db.execute(
-                        "SELECT source_id,name,connector_type,vlan,nni FROM ports "
+                        "SELECT source_id,name,connector_type,vlan FROM ports "
                         "WHERE device_id=? ORDER BY name",
                         (device_id,),
                     ).fetchall()
 
-                    def circuit_links(port_id: str) -> str:
-                        matches = circuits.get(port_id, [])
-                        return (
-                            ", ".join(
-                                '<a href="/admin/manage?'
-                                + escape(
-                                    urlencode({"resource": "circuits", "id": item["circuit_id"]})
-                                )
-                                + '">'
-                                + escape(item["circuit_name"])
-                                + "</a>"
-                                for item in matches
-                            )
-                            or "—"
-                        )
+                    def patch_info(port_id: str, circuit_id: str) -> str:
+                        matches = patches.get((port_id, circuit_id), [])
+                        return "<br>".join(
+                            escape("Patch " + item["patch_id"])
+                            + (" · " + escape(item["remote_ports"])
+                               if item["remote_ports"] else "")
+                            for item in matches
+                        ) or "—"
 
                     def circuit_row(item: dict[str, str]) -> str:
                         url = "/admin/manage?" + urlencode(
@@ -634,16 +648,19 @@ class ManagedInventory:
                     if resource == "devices":
                         children = section(
                             "Ports",
-                            ("Port", "Connector", "VLAN", "NNI", "Circuits"),
+                            ("Port", "Circuit", "Description", "Patch"),
                             [
                                 row(
                                     link("ports", port["source_id"], port["name"]),
-                                    escape(port["connector_type"] or "—"),
-                                    escape(port["vlan"] or "—"),
-                                    "Yes" if port["nni"] else "No" if port["nni"] is not None else "—",
-                                    circuit_links(port["source_id"]),
+                                    (f'<a href="/admin/manage?{escape(urlencode({"resource": "circuits", "id": item["circuit_id"]}))}">'
+                                     + escape(item["circuit_name"]) + "</a>"
+                                     if item else "—"),
+                                    escape(item["description"] or "—") if item else "—",
+                                    patch_info(port["source_id"], item["circuit_id"])
+                                    if item else "—",
                                 )
                                 for port in ports
+                                for item in (circuits.get(port["source_id"]) or [None])
                             ],
                             add_link("ports", device_id, "Add port"),
                         )
@@ -689,7 +706,6 @@ class ManagedInventory:
                             ("Device", device["name"]),
                             ("Connector", current["connector_type"]),
                             ("VLAN", current["vlan"]),
-                            ("NNI", "Yes" if current["nni"] == "1" else "No" if current["nni"] == "0" else "—"),
                         ]
         summary = "".join(
             f"<div><dt>{escape(label)}</dt><dd>{escape(value or '—')}</dd></div>"
@@ -795,18 +811,6 @@ class ManagedInventory:
                     inputs += (
                         f'<label class="managed-field">{escape(label)}'
                         f'<select name="{name}">{choices}</select></label>'
-                    )
-                elif resource == "ports" and name == "nni":
-                    selected = current.get("nni", "")
-                    options = "".join(
-                        f'<option value="{option}"'
-                        + (" selected" if selected == option else "")
-                        + f">{text}</option>"
-                        for option, text in (("", "Unknown"), ("1", "Yes"), ("0", "No"))
-                    )
-                    inputs += (
-                        '<label class="managed-field">NNI'
-                        f'<select name="nni">{options}</select></label>'
                     )
                 elif resource == "circuits" and name == "active":
                     selected = current.get("active", "1")

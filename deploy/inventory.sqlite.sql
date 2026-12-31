@@ -111,6 +111,17 @@ CREATE TABLE IF NOT EXISTS circuit_port_links (
 
 CREATE INDEX IF NOT EXISTS idx_circuit_port_links_port ON circuit_port_links(port_id);
 
+CREATE TABLE IF NOT EXISTS circuit_patch_links (
+    circuit_id TEXT NOT NULL REFERENCES circuits(source_id) ON DELETE CASCADE,
+    port_id TEXT NOT NULL REFERENCES ports(source_id),
+    patch_id TEXT NOT NULL,
+    patch_type TEXT,
+    remote_ports TEXT,
+    PRIMARY KEY (circuit_id, port_id, patch_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_circuit_patch_links_port ON circuit_patch_links(port_id);
+
 CREATE INDEX IF NOT EXISTS idx_layout_items_layout
     ON circuit_layout_items(circuit_layout_id, position);
 
